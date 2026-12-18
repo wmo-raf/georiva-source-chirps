@@ -1,0 +1,15 @@
+{
+  "process_graph": {
+    "value": {
+      "process_id": "load_collection",
+      "description": "The rainfall of the dekad that arrived and of the dekads before it",
+      "arguments": {"id": "", "bands": [], "temporal_extent": {"from_parameter": "period"}}
+    },
+    "total": {
+      "process_id": "rolling_sum",
+      "description": "The rain of the dekad that arrived with the dekads before it, added up",
+      "arguments": {"data": {"from_node": "value"}, "size": {"from_parameter": "lookback"}},
+      "result": true
+    }
+  }
+}

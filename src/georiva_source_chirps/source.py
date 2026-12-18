@@ -13,7 +13,7 @@ import requests
 from georiva.sources.fetch import FileRequest, HTTPFetchStrategy
 from georiva.sources.source import BaseDataSource, DataSourceType
 
-from .periods import dekad_of_month, pentad_of_month
+from georiva.geoprocessing import slots
 
 CHIRPS_NODATA = -9999.0
 
@@ -183,13 +183,12 @@ class CHIRPSDataSource(BaseDataSource):
         return f"{self.BASE_URL}{path}"
     
     def _pentad_num(self, dt: datetime) -> int:
-        # Within-month pentad (1-6). Slot math lives in periods.py so the fetch
-        # path and the derivation recipes share one definition.
-        return pentad_of_month(dt)
+        # Within-month pentad (1-6): GeoRiva's calendar slots, one definition for every reader.
+        return slots.within_month(dt, "pentad")
 
     def _dekad_num(self, dt: datetime) -> int:
-        # Within-month dekad (1-3). See periods.py (single home for slot math).
-        return dekad_of_month(dt)
+        # Within-month dekad (1-3).
+        return slots.within_month(dt, "dekad")
     
     def _pentadal_url(self, dt: datetime) -> str:
         spec = self.PERIODS["pentadal"]

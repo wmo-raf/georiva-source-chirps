@@ -30,6 +30,8 @@ COLLECTIONS = {
                 "name": "Precipitation",
                 "source_units": "mm",
                 "source_variable": "band_1",
+                # What it measures (GeoRiva ADR 0066 §19): products are suggested for it by this.
+                "standard_name": "precipitation_amount",
                 # The rain that fell over the period each value stands for (GeoRiva ADR 0051).
                 "time_statistic": "sum",
                 "statistic_window": "preceding_interval",
@@ -47,6 +49,8 @@ COLLECTIONS = {
                 "name": "Precipitation",
                 "source_units": "mm",
                 "source_variable": "band_1",
+                # What it measures (GeoRiva ADR 0066 §19): products are suggested for it by this.
+                "standard_name": "precipitation_amount",
                 # The rain that fell over the period each value stands for (GeoRiva ADR 0051).
                 "time_statistic": "sum",
                 "statistic_window": "preceding_interval",
@@ -64,6 +68,8 @@ COLLECTIONS = {
                 "name": "Precipitation",
                 "source_units": "mm",
                 "source_variable": "band_1",
+                # What it measures (GeoRiva ADR 0066 §19): products are suggested for it by this.
+                "standard_name": "precipitation_amount",
                 # The rain that fell over the period each value stands for (GeoRiva ADR 0051).
                 "time_statistic": "sum",
                 "statistic_window": "preceding_interval",
@@ -138,127 +144,6 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
     @classmethod
     def get_collection_definitions(cls) -> list[CollectionDefinition]:
         return parse_collection_defs(COLLECTIONS)
-
-    # =========================================================================
-    # Derived products (ADR-0008)
-    #
-    # Tier is auto-derived from the products declared here: a raw CHIRPS
-    # collection routes to staging because a product consumes it at the staging
-    # tier, so the old get_wizard_defaults target_tier hack is gone. The
-    # promotion product (this slice) is what then publishes the raw rainfall.
-    # =========================================================================
-
-    def get_derived_products(self):
-        from georiva.core.derived_products import (
-            ConfigField,
-            DerivedProductDefinition,
-            InputRef,
-            OutputRef,
-        )
-
-        from .constants import (
-            CHIRPS_BASELINE,
-            DEFAULT_MIN_COUNT,
-            anomaly_slug,
-            climatology_slug,
-            relative_anomaly_slug,
-            resolution_from_slug,
-            source_slug,
-        )
-
-        products = []
-        for key in self.selected_definition_keys():
-            resolution = resolution_from_slug(key)
-            raw = source_slug(resolution)
-            products.append(DerivedProductDefinition(
-                key=f"{raw}-promotion",
-                recipe_type="promotion",
-                label=f"Serve raw CHIRPS {resolution}",
-                description=(
-                    f"Publish the raw {resolution} CHIRPS rainfall by promoting "
-                    "each staged slice 1:1 to its served collection."
-                ),
-                config_schema=(),
-                inputs=(InputRef(role="source", collection=raw, tier="staging"),),
-                outputs=(OutputRef(
-                    role="served", collection=raw,
-                    title=f"CHIRPS {resolution} rainfall",
-                    description=(
-                        f"Raw {resolution} CHIRPS rainfall, published 1:1 from "
-                        "the staged record."
-                    ),
-                ),),
-                trigger_mode="event",
-            ))
-            products.append(DerivedProductDefinition(
-                key=climatology_slug(resolution),
-                recipe_type="chirps-climatology",
-                label=f"CHIRPS {resolution} climatology",
-                description=(
-                    f"Build the per-calendar-slot {resolution} rainfall normal "
-                    "over a baseline window — the reference the anomaly subtracts "
-                    "against. Run manually once the raw record is staged."
-                ),
-                config_schema=(
-                    ConfigField(key="baseline_start", type="int",
-                                default=CHIRPS_BASELINE[0]),
-                    ConfigField(key="baseline_end", type="int",
-                                default=CHIRPS_BASELINE[1]),
-                    ConfigField(key="min_count", type="int",
-                                default=DEFAULT_MIN_COUNT),
-                ),
-                inputs=(InputRef(role="value", collection=raw, tier="staging"),),
-                outputs=(OutputRef(
-                    role="climatology",
-                    collection=climatology_slug(resolution),
-                    title=f"CHIRPS {resolution} climatology",
-                    description=(
-                        f"Per-calendar-slot {resolution} rainfall normal over the "
-                        "baseline window — the anomaly's reference. Internal: read "
-                        "by the engine, not served."
-                    ),
-                    visibility="internal",
-                ),),
-                trigger_mode="manual",
-            ))
-            products.append(DerivedProductDefinition(
-                key=anomaly_slug(resolution),
-                recipe_type="chirps-anomaly",
-                label=f"CHIRPS {resolution} anomaly",
-                description=(
-                    f"On each arriving {resolution} slice, emit its absolute and "
-                    "relative rainfall anomaly against the matching climatology "
-                    "normal for the calendar slot."
-                ),
-                config_schema=(),
-                inputs=(
-                    InputRef(role="value", collection=raw, tier="staging"),
-                    InputRef(role="baseline",
-                             collection=climatology_slug(resolution),
-                             tier="published"),
-                ),
-                outputs=(
-                    OutputRef(
-                        role="anomaly", collection=anomaly_slug(resolution),
-                        title=f"CHIRPS {resolution} anomaly",
-                        description=(
-                            f"Absolute {resolution} rainfall departure from the "
-                            "climatology normal for the calendar slot."
-                        ),
-                    ),
-                    OutputRef(
-                        role="relative-anomaly",
-                        collection=relative_anomaly_slug(resolution),
-                        title=f"CHIRPS {resolution} relative anomaly",
-                        description=(
-                            f"{resolution.title()} rainfall anomaly as a percentage "
-                            "of the climatology normal."
-                        ),
-                    ),
-                ),
-                trigger_mode="event",
-            ))
-        return products
 
     # =========================================================================
     # Catalog defaults (pre-fill wizard step 1)

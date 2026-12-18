@@ -1,0 +1,40 @@
+{
+  "process_graph": {
+    "value": {
+      "process_id": "load_collection",
+      "description": "The rainfall of the period that arrived and of the periods before it",
+      "arguments": {"id": "", "bands": [], "temporal_extent": {"from_parameter": "period"}}
+    },
+    "total": {
+      "process_id": "rolling_sum",
+      "description": "The rain of the period that arrived with the periods before it, added up",
+      "arguments": {"data": {"from_node": "value"}, "size": {"from_parameter": "lookback"}}
+    },
+    "alpha": {
+      "process_id": "load_collection",
+      "description": "The shape of each calendar slot's distribution, fitted by the SPI fit product",
+      "arguments": {"id": "", "bands": ["alpha"]}
+    },
+    "beta": {
+      "process_id": "load_collection",
+      "description": "The scale of each calendar slot's distribution, fitted by the SPI fit product",
+      "arguments": {"id": "", "bands": ["beta"]}
+    },
+    "prob_zero": {
+      "process_id": "load_collection",
+      "description": "The share of dry totals in each calendar slot, from the SPI fit product",
+      "arguments": {"id": "", "bands": ["prob_zero"]}
+    },
+    "spi": {
+      "process_id": "spi",
+      "description": "How unusual the total is for its calendar slot, in standard deviations",
+      "arguments": {
+        "data": {"from_node": "total"},
+        "alpha": {"from_node": "alpha"},
+        "beta": {"from_node": "beta"},
+        "prob_zero": {"from_node": "prob_zero"}
+      },
+      "result": true
+    }
+  }
+}
