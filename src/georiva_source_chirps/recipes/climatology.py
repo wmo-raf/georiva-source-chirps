@@ -38,12 +38,12 @@ SENTINEL_YEAR = 1991
 
 
 def _source_collection(selector: dict) -> str:
-    """The raw staging collection slug from the product's declared inputs."""
+    """The raw rainfall collection slug from the product's declared inputs."""
     for ref in selector.get("inputs", []):
-        if ref.get("tier") == "staging":
+        if ref.get("role") == "value":
             return ref["collection"]
     raise ValueError(
-        "ChirpsClimatologyRecipe: selector has no staging input collection "
+        "ChirpsClimatologyRecipe: selector has no value input collection "
         "(expected the injected product declaration, ADR-0008)"
     )
 
@@ -71,11 +71,11 @@ class ChirpsClimatologyRecipe(BaseRecipe):
 
     def candidate_units(self, trigger) -> Iterable[ProductionUnit]:
         """Manual only. ``dispatch_for_input`` still fans this product out on a
-        raw staging arrival, so an event-marker trigger must no-op; the product
+        raw rainfall arrival, so an event-marker trigger must no-op; the product
         space (slot × baseline) is enumerated from a deliberate, trigger-less
         manual/backfill selector instead."""
         trigger = trigger or {}
-        if "staging_item_id" in trigger or "published_item_id" in trigger:
+        if "published_item_id" in trigger:
             return []
         return self.enumerate_units(trigger)
 
@@ -88,7 +88,7 @@ class ChirpsClimatologyRecipe(BaseRecipe):
         selector = selector or {}
         source = _source_collection(selector)
         output = _output_collection(selector)
-        source_id = binding_input_collection_id(selector, "staging")
+        source_id = binding_input_collection_id(selector, "value")
         output_id = binding_output_collection_id(selector, "climatology")
         resolution = resolution_of(source_id, source)
         baseline = [selector["baseline_start"], selector["baseline_end"]]
@@ -107,7 +107,7 @@ class ChirpsClimatologyRecipe(BaseRecipe):
 
     def resolve_inputs(self, unit: ProductionUnit) -> "dict[str, ResolvedInput]":
         items = self._slot_items(unit)
-        assets = [a for si in items for a in si.assets.all()]
+        assets = [a for item in items for a in item.assets.all()]
         return {
             "value": ResolvedInput("value", required=True, items=items, assets=assets),
         }
@@ -125,9 +125,9 @@ class ChirpsClimatologyRecipe(BaseRecipe):
 
     @staticmethod
     def _slot_items(unit: ProductionUnit) -> list:
-        """Staging slices in the source collection whose own ``datetime`` falls
-        in the baseline years **and** in this unit's calendar slot."""
-        from georiva.staging.models import StagingItem
+        """Published raw slices in the source collection whose valid ``time``
+        falls in the baseline years **and** in this unit's calendar slot."""
+        from georiva.core.models import Item
 
         start, end = unit["baseline"]
         resolution = unit["resolution"]
@@ -136,31 +136,31 @@ class ChirpsClimatologyRecipe(BaseRecipe):
         # selector with no id falls back to the declared slug.
         source_id = unit.get("source_collection_id")
         if source_id is not None:
-            qs = StagingItem.objects.filter(collection__collection_id=source_id)
+            qs = Item.objects.filter(collection_id=source_id)
         else:
-            qs = StagingItem.objects.filter(collection__slug=unit["source_collection"])
+            qs = Item.objects.filter(collection__slug=unit["source_collection"])
         items = []
-        for si in (
-            qs.select_related("collection__catalog").prefetch_related("assets")
+        for item in (
+            qs.filter(time__year__gte=start, time__year__lte=end)
+            .select_related("collection__catalog")
+            .prefetch_related("assets")
+            .order_by("time")
         ):
-            dt = si.datetime
-            if dt is None:
-                continue
-            if start <= dt.year <= end and slot_index(dt, resolution) == slot:
-                items.append(si)
+            if slot_index(item.time, resolution) == slot:
+                items.append(item)
         return items
 
     def outputs(self, unit: ProductionUnit) -> OutputItem:
         from datetime import timezone
 
         items = self._slot_items(unit)
-        si = items[0]
-        collection = self._published_collection(unit, si.collection.catalog)
+        first = items[0]
+        collection = self._published_collection(unit, first.collection.catalog)
         time = slot_start(unit["resolution"], unit["slot"], SENTINEL_YEAR)
         return OutputItem(
             collection=collection,
             time=time.replace(tzinfo=timezone.utc),
-            bounds=si.bounds, crs=si.crs, width=si.width, height=si.height,
+            bounds=first.bounds, crs=first.crs, width=first.width, height=first.height,
             properties={"climatology": {
                 "resolution": unit["resolution"], "slot": unit["slot"],
                 "baseline": unit["baseline"], "count": len(items),
@@ -174,12 +174,12 @@ class ChirpsClimatologyRecipe(BaseRecipe):
         mean = temporal_aggregate(series, freq=None)
         array = np.asarray(mean, dtype="float32")
 
-        si = resolved["value"].items[0]
+        first = resolved["value"].items[0]
         out_var = self._output_variable(unit, resolved)
         return [OutputAsset(
             variable=out_var, roles=["data"], format="cog",
-            array=array, bounds=si.bounds, crs=si.crs,
-            width=si.width, height=si.height,
+            array=array, bounds=first.bounds, crs=first.crs,
+            width=first.width, height=first.height,
             stats=array_stats(array),
         )]
 
@@ -245,13 +245,12 @@ class ChirpsClimatologyRecipe(BaseRecipe):
         return collection
 
     def _source_variable(self, unit, resolved):
-        """The raw *published* collection's Variable (same slug as the staging
-        collection) — the one promotion serves and provisioning gave the precip
-        Variable. Staging assets carry no Variable."""
+        """The raw rainfall collection's Variable — the one provisioning gave
+        the precip Variable."""
         from georiva.core.models import Variable
 
-        si = resolved["value"].items[0]
-        catalog = si.collection.catalog
+        first = resolved["value"].items[0]
+        catalog = first.collection.catalog
         source_id = unit.get("source_collection_id")
         if source_id is not None:
             src = Variable.objects.filter(collection_id=source_id).first()

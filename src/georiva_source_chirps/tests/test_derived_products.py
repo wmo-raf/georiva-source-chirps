@@ -1,16 +1,14 @@
 """CHIRPS derived-product declarations (ADR-0008).
 
 CHIRPSDataFeed.get_derived_products() declares, per selected resolution, the
-products that turn raw CHIRPS into served + derived collections. This slice
-covers the promotion product that publishes the raw rainfall.
+products derived from the raw CHIRPS rainfall, which is published as it
+arrives.
 """
 from django.test import TestCase
 
 from georiva.core.derived_products import InputRef
 from georiva.organisations.testing import make_organisation
 from georiva.core.models import Catalog, Collection
-from georiva.sources.derivation_invocation import collection_routes_to_staging
-from georiva.sources.models import DerivedProduct, DerivedProductInput
 
 from georiva_source_chirps.constants import (
     anomaly_slug,
@@ -43,37 +41,15 @@ class SlugSchemeTests(TestCase):
         )
 
 
-def _promotion_products(feed):
-    return [p for p in feed.get_derived_products() if p.recipe_type == "promotion"]
-
-
-class PromotionProductTests(TestCase):
-    def test_declares_one_promotion_product_per_selected_resolution(self):
-        feed = _transient_feed("chirps-monthly")
-
-        products = _promotion_products(feed)
-
-        self.assertEqual(len(products), 1)
-        product = products[0]
-        self.assertEqual(product.key, "chirps-monthly-promotion")
-        self.assertEqual(product.recipe_type, "promotion")
-        self.assertEqual(product.trigger_mode, "event")
-        self.assertEqual(
-            product.inputs,
-            (InputRef(role="source", collection="chirps-monthly", tier="staging"),),
-        )
-        out = product.outputs[0]
-        self.assertEqual((out.role, out.collection), ("served", "chirps-monthly"))
-        self.assertEqual(out.title, "CHIRPS monthly rainfall")
-        self.assertTrue(out.description)
-        self.assertEqual(out.visibility, "public")
-
-    def test_one_product_per_resolution_across_multiple_selections(self):
+class DeclarationTests(TestCase):
+    def test_declares_no_product_that_republishes_the_raw_rainfall(self):
+        # The raw rainfall is published as it arrives; no product reads it only
+        # to serve it again.
         feed = _transient_feed("chirps-monthly", "chirps-dekadal")
 
-        keys = {p.key for p in _promotion_products(feed)}
+        recipes = {p.recipe_type for p in feed.get_derived_products()}
 
-        self.assertEqual(keys, {"chirps-monthly-promotion", "chirps-dekadal-promotion"})
+        self.assertEqual(recipes, {"chirps-climatology", "chirps-anomaly"})
 
     def test_saved_feed_declares_the_same_products_as_the_transient_stash(self):
         catalog = Catalog.objects.create(
@@ -96,7 +72,6 @@ class PromotionProductTests(TestCase):
 
         self.assertEqual(saved, transient)
         self.assertEqual(saved, {
-            ("chirps-monthly-promotion", "promotion"),
             ("chirps-monthly-climatology", "chirps-climatology"),
             ("chirps-monthly-anomaly", "chirps-anomaly"),
         })
@@ -117,7 +92,7 @@ class ClimatologyProductTests(TestCase):
         self.assertEqual(product.trigger_mode, "manual")
         self.assertEqual(
             product.inputs,
-            (InputRef(role="value", collection="chirps-monthly", tier="staging"),),
+            (InputRef(role="value", collection="chirps-monthly"),),
         )
         # Output slug drops the baseline years: one climatology collection per
         # resolution (ADR-0008). It is declared internal — a derivation
@@ -172,9 +147,8 @@ class AnomalyProductTests(TestCase):
         self.assertEqual(
             product.inputs,
             (
-                InputRef(role="value", collection="chirps-monthly", tier="staging"),
-                InputRef(role="baseline", collection="chirps-monthly-climatology",
-                         tier="published"),
+                InputRef(role="value", collection="chirps-monthly"),
+                InputRef(role="baseline", collection="chirps-monthly-climatology"),
             ),
         )
 
@@ -198,46 +172,11 @@ class AnomalyProductTests(TestCase):
         self.assertTrue(relative.description)
 
 
-class RawRoutesToStagingTests(TestCase):
-    """The promotion product declares its raw input at the staging tier, which is
-    what makes the raw CHIRPS collection auto-route to staging (ADR-0008) so
-    there is something to promote."""
-
-    def setUp(self):
-        self.catalog = Catalog.objects.create(
-            organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
-        )
-        self.feed = CHIRPSDataFeed.objects.create(name="CHIRPS", catalog=self.catalog)
-        collection = Collection.objects.create(
-            catalog=self.catalog, slug="chirps-monthly", name="CHIRPS Monthly"
-        )
-        CHIRPSDataFeedCollectionLink.objects.create(
-            data_feed=self.feed, collection=collection,
-            definition_key="chirps-monthly", period="monthly",
-        )
-        product = DerivedProduct.objects.create(
-            data_feed=self.feed, definition_key="chirps-monthly-promotion",
-            recipe_type="promotion", config={}, is_enabled=True,
-        )
-        # Routing is driven by the pinned staging-input binding (ADR-0010 §4).
-        DerivedProductInput.objects.create(
-            product=product, role="source", tier="staging",
-            source_key="chirps-monthly", collection=collection,
-        )
-
-    def test_raw_collection_routes_to_staging_when_promotion_is_enabled(self):
-        self.assertTrue(collection_routes_to_staging(self.feed, "chirps-monthly"))
-
-    def test_a_collection_no_product_consumes_does_not_route_to_staging(self):
-        self.assertFalse(collection_routes_to_staging(self.feed, "chirps-dekadal"))
-
-
 class WizardPathRoutingRegressionTests(TestCase):
-    """End-to-end guard for the failure this ADR-0010 slice fixes: a CHIRPS feed
-    provisioned through the *real* setup service (not hand-created collections)
-    must route its raw collection to staging and dispatch an arriving staged
-    input to the promotion. Before the unified slug scheme the service produced a
-    catalog-prefixed slug ('chirps-chirps-monthly') that never matched the
+    """End-to-end guard: a CHIRPS feed provisioned through the *real* setup
+    service (not hand-created collections) must dispatch a raw rainfall arrival
+    to its anomaly product. Before the unified slug scheme the service produced
+    a catalog-prefixed slug ('chirps-chirps-monthly') that never matched the
     declaration key ('chirps-monthly'), so the whole product chain sat inert —
     invisible to every test that hand-created the collection with the right slug.
     """
@@ -261,40 +200,34 @@ class WizardPathRoutingRegressionTests(TestCase):
             feed_name="CHIRPS Africa",
             selected_definitions=[(self._monthly_definition(), {})],
         )
-        promotion = next(
-            p for p in feed.get_derived_products()
-            if p.key == "chirps-monthly-promotion"
+        service.provision_derived_products(
+            feed, [(p, {}, True) for p in feed.get_derived_products()]
         )
-        service.provision_derived_products(feed, [(promotion, {}, True)])
         return feed, collections[0]
 
     def test_provisioned_raw_collection_uses_the_declaration_key_as_its_slug(self):
         _feed, collection = self._provision()
         # The service-derived slug — not a hand-written literal — is the key the
-        # promotion's InputRef/OutputRef reference.
+        # products' InputRefs reference.
         self.assertEqual(collection.slug, "chirps-monthly")
 
-    def test_provisioned_feed_routes_its_raw_collection_to_staging(self):
-        feed, collection = self._provision()
-        self.assertTrue(collection_routes_to_staging(feed, collection.slug))
-
-    def test_arriving_staged_input_dispatches_to_the_promotion(self):
+    def test_a_raw_arrival_dispatches_to_the_anomaly(self):
         from unittest.mock import patch
 
         from georiva.sources.derivation_invocation import dispatch_for_input
 
-        feed, collection = self._provision()
-        # An arriving StagingItem in the raw collection. The trigger carries the
-        # collection_id (ADR-0010 §3/§4) that dispatch matches binding rows on.
-        # Patch the engine so we assert the routing decision, not a full run.
+        _feed, collection = self._provision()
+        # A raw rainfall Item published into the raw collection. The trigger
+        # carries the collection_id (ADR-0010 §3/§4) that dispatch matches
+        # binding rows on. Patch the engine so we assert the routing decision,
+        # not a full run.
         trigger = {
-            "staging_item_id": 4242,
+            "published_item_id": 4242,
             "collection_id": collection.pk,
             "collection_slug": collection.slug,
         }
         with patch("georiva.processing.engine.run", return_value=[]) as run:
             dispatch_for_input(trigger)
 
-        self.assertTrue(run.called, "no product matched the arriving staged input")
-        matched_recipe = run.call_args.args[0]
-        self.assertEqual(matched_recipe.type, "promotion")
+        matched = {c.args[0].type for c in run.call_args_list}
+        self.assertIn("chirps-anomaly", matched)

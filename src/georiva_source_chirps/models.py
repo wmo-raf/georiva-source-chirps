@@ -142,10 +142,8 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
     # =========================================================================
     # Derived products (ADR-0008)
     #
-    # Tier is auto-derived from the products declared here: a raw CHIRPS
-    # collection routes to staging because a product consumes it at the staging
-    # tier, so the old get_wizard_defaults target_tier hack is gone. The
-    # promotion product (this slice) is what then publishes the raw rainfall.
+    # The raw CHIRPS rainfall is published as it arrives; the products declared
+    # here read it from its published collection.
     # =========================================================================
 
     def get_derived_products(self):
@@ -171,33 +169,13 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
             resolution = resolution_from_slug(key)
             raw = source_slug(resolution)
             products.append(DerivedProductDefinition(
-                key=f"{raw}-promotion",
-                recipe_type="promotion",
-                label=f"Serve raw CHIRPS {resolution}",
-                description=(
-                    f"Publish the raw {resolution} CHIRPS rainfall by promoting "
-                    "each staged slice 1:1 to its served collection."
-                ),
-                config_schema=(),
-                inputs=(InputRef(role="source", collection=raw, tier="staging"),),
-                outputs=(OutputRef(
-                    role="served", collection=raw,
-                    title=f"CHIRPS {resolution} rainfall",
-                    description=(
-                        f"Raw {resolution} CHIRPS rainfall, published 1:1 from "
-                        "the staged record."
-                    ),
-                ),),
-                trigger_mode="event",
-            ))
-            products.append(DerivedProductDefinition(
                 key=climatology_slug(resolution),
                 recipe_type="chirps-climatology",
                 label=f"CHIRPS {resolution} climatology",
                 description=(
                     f"Build the per-calendar-slot {resolution} rainfall normal "
                     "over a baseline window — the reference the anomaly subtracts "
-                    "against. Run manually once the raw record is staged."
+                    "against. Run manually once the raw record is published."
                 ),
                 config_schema=(
                     ConfigField(key="baseline_start", type="int",
@@ -207,7 +185,7 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
                     ConfigField(key="min_count", type="int",
                                 default=DEFAULT_MIN_COUNT),
                 ),
-                inputs=(InputRef(role="value", collection=raw, tier="staging"),),
+                inputs=(InputRef(role="value", collection=raw),),
                 outputs=(OutputRef(
                     role="climatology",
                     collection=climatology_slug(resolution),
@@ -232,10 +210,8 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
                 ),
                 config_schema=(),
                 inputs=(
-                    InputRef(role="value", collection=raw, tier="staging"),
-                    InputRef(role="baseline",
-                             collection=climatology_slug(resolution),
-                             tier="published"),
+                    InputRef(role="value", collection=raw),
+                    InputRef(role="baseline", collection=climatology_slug(resolution)),
                 ),
                 outputs=(
                     OutputRef(

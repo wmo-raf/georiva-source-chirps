@@ -14,20 +14,15 @@ import xarray as xr
 from django.test import TestCase as DjangoTestCase
 
 from georiva.organisations.testing import make_organisation
-from georiva.core.models import Catalog, Collection, Item, Unit, Variable
+from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.processing.engine import run_unit
-from georiva.staging.models import (
-    DerivationLink,
-    StagingAsset,
-    StagingCollection,
-    StagingItem,
-)
+from georiva.processing.models import DerivationLink
 from georiva_source_chirps.recipes.climatology import ChirpsClimatologyRecipe
 
 
 def _mock_writer():
     w = MagicMock()
-    w.write_cog.side_effect = lambda arr, path, *a, **k: path
+    w.write_cog.side_effect = lambda arr, path, *a, **k: (path, None)
     w.bucket.save.side_effect = lambda path, data: path
     return w
 
@@ -47,7 +42,7 @@ def _selector(source="chirps-monthly", out="chirps-monthly-climatology",
     """A manual-run selector in the injected-declaration shape (ADR-0008): the
     product's config plus the binding the invocation layer merges in."""
     sel = {
-        "inputs": [{"role": "value", "collection": source, "tier": "staging"}],
+        "inputs": [{"role": "value", "collection": source}],
         "outputs": [{"role": "climatology", "collection": out}],
         "baseline_start": baseline[0],
         "baseline_end": baseline[1],
@@ -80,11 +75,10 @@ class EnumerateUnitsTests(TestCase):
 
     def test_candidate_units_ignores_event_arrival_triggers(self):
         # Climatology is manual: dispatch_for_input still fans it out on a raw
-        # arrival, so it must no-op on event-marker triggers.
+        # arrival, so it must no-op on an arrival trigger.
         recipe = ChirpsClimatologyRecipe()
-        for marker in ("staging_item_id", "published_item_id"):
-            trigger = {marker: 5, "collection_slug": "chirps-monthly", **_selector()}
-            self.assertEqual(list(recipe.candidate_units(trigger)), [])
+        trigger = {"published_item_id": 5, "collection_slug": "chirps-monthly", **_selector()}
+        self.assertEqual(list(recipe.candidate_units(trigger)), [])
 
     def test_candidate_units_enumerates_a_manual_selector(self):
         recipe = ChirpsClimatologyRecipe()
@@ -92,7 +86,7 @@ class EnumerateUnitsTests(TestCase):
 
 
 class _ClimoFixture(DjangoTestCase):
-    """A monthly CHIRPS staging collection with one source asset per item."""
+    """A monthly CHIRPS raw rainfall collection, published as it arrives."""
 
     SOURCE = "chirps-monthly"
 
@@ -100,15 +94,9 @@ class _ClimoFixture(DjangoTestCase):
         self.catalog = Catalog.objects.create(
             organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
         )
-        self.scol = StagingCollection.objects.create(
-            catalog=self.catalog, slug=self.SOURCE, name=self.SOURCE
-        )
         self.unit_mm, _ = Unit.objects.get_or_create(
             symbol="mm", defaults={"name": "millimetre"}
         )
-        # The source Variable lives on the raw *published* collection (same slug
-        # as the staging collection) — what promotion serves — not on the
-        # staging asset, which carries no Variable in production.
         self.src_col = Collection.objects.create(
             catalog=self.catalog, slug=self.SOURCE, name=self.SOURCE
         )
@@ -117,17 +105,16 @@ class _ClimoFixture(DjangoTestCase):
             source_unit=self.unit_mm, unit=self.unit_mm, value_min=0, value_max=1000,
         )
 
-    def _stage(self, dt):
-        """Register one monthly CHIRPS slice valid at ``dt`` + its source asset
-        (no Variable on the asset, matching the real staging consumer)."""
-        item = StagingItem.objects.create(
-            collection=self.scol,
-            datetime=dt,
+    def _publish_raw(self, dt):
+        """One published monthly CHIRPS slice valid at ``dt`` and its COG."""
+        item = Item.objects.create(
+            collection=self.src_col,
+            time=dt,
             bounds=[0, 0, 1, 1], crs="EPSG:4326", width=2, height=3,
         )
-        StagingAsset.objects.create(
-            item=item, href=f"chirps/{dt:%Y%m}.tif", roles=["source"],
-            format="geotiff", checksum=f"sum-{dt:%Y%m}",
+        Asset.objects.create(
+            item=item, variable=self.src_var, format="cog", href=f"chirps/{dt:%Y%m}.tif",
+            roles=["data"], checksum=f"sum-{dt:%Y%m}",
         )
         return item
 
@@ -148,15 +135,12 @@ class IdBasedResolutionTests(_ClimoFixture):
     time_resolution, and slice/output resolution survives a slug rename."""
 
     def _linked_selector(self, out_col):
-        # Link the staging collection to its core Collection and give the core
-        # collection a time_resolution — the identity the recipe reads.
-        self.scol.collection = self.src_col
-        self.scol.save(update_fields=["collection"])
+        # Give the raw collection a time_resolution — the identity the recipe reads.
         self.src_col.time_resolution = "monthly"
         self.src_col.save(update_fields=["time_resolution"])
         return {
             "inputs": [{"role": "value", "collection": self.SOURCE,
-                        "tier": "staging", "collection_id": self.src_col.pk}],
+                        "collection_id": self.src_col.pk}],
             "outputs": [{"role": "climatology", "collection": out_col.slug,
                          "collection_id": out_col.pk}],
             "baseline_start": 1991, "baseline_end": 2020, "min_count": 2,
@@ -177,9 +161,9 @@ class IdBasedResolutionTests(_ClimoFixture):
         self.assertEqual(unit["resolution"], "monthly")
         self.assertEqual(unit["source_collection_id"], self.src_col.pk)
 
-        # A June slice resolves through the staging->core link by id.
-        june = self._stage(datetime(2011, 6, 15, tzinfo=timezone.utc))
-        self._stage(datetime(2012, 6, 10, tzinfo=timezone.utc))
+        # A June slice resolves by the raw collection's id.
+        june = self._publish_raw(datetime(2011, 6, 15, tzinfo=timezone.utc))
+        self._publish_raw(datetime(2012, 6, 10, tzinfo=timezone.utc))
         resolved = ChirpsClimatologyRecipe().resolve_inputs(
             {**unit, "slot": 6}
         )
@@ -189,11 +173,11 @@ class IdBasedResolutionTests(_ClimoFixture):
 class ResolveInputsTests(_ClimoFixture):
     def test_value_resolves_only_the_slots_slices_within_the_baseline(self):
         utc = timezone.utc
-        in_a = self._stage(datetime(2011, 6, 15, tzinfo=utc))   # June, in baseline
-        in_b = self._stage(datetime(2012, 6, 10, tzinfo=utc))   # June, in baseline
-        self._stage(datetime(2011, 1, 15, tzinfo=utc))          # wrong slot (Jan)
-        self._stage(datetime(2025, 6, 15, tzinfo=utc))          # after baseline
-        self._stage(datetime(1985, 6, 15, tzinfo=utc))          # before baseline
+        in_a = self._publish_raw(datetime(2011, 6, 15, tzinfo=utc))   # June, in baseline
+        in_b = self._publish_raw(datetime(2012, 6, 10, tzinfo=utc))   # June, in baseline
+        self._publish_raw(datetime(2011, 1, 15, tzinfo=utc))          # wrong slot (Jan)
+        self._publish_raw(datetime(2025, 6, 15, tzinfo=utc))          # after baseline
+        self._publish_raw(datetime(1985, 6, 15, tzinfo=utc))          # before baseline
 
         resolved = ChirpsClimatologyRecipe().resolve_inputs(self._unit())
 
@@ -204,7 +188,7 @@ class ResolveInputsTests(_ClimoFixture):
 class MinCountGuardTests(_ClimoFixture):
     def _resolved_with(self, n):
         for y in range(2001, 2001 + n):
-            self._stage(datetime(y, 6, 15, tzinfo=timezone.utc))
+            self._publish_raw(datetime(y, 6, 15, tzinfo=timezone.utc))
         recipe = ChirpsClimatologyRecipe()
         return recipe, recipe.resolve_inputs(self._unit())
 
@@ -229,8 +213,8 @@ class RunUnitTests(_ClimoFixture):
 
     def test_run_produces_the_normal_item_asset_and_lineage(self):
         utc = timezone.utc
-        a = self._stage(datetime(2011, 6, 15, tzinfo=utc))
-        b = self._stage(datetime(2012, 6, 10, tzinfo=utc))
+        a = self._publish_raw(datetime(2011, 6, 15, tzinfo=utc))
+        b = self._publish_raw(datetime(2012, 6, 10, tzinfo=utc))
         # The normals collection's internal visibility is now owned by the
         # product declaration and materialised when the product is enabled — the
         # recipe's own get_or_create is an inert fallback. Simulate that
@@ -264,7 +248,7 @@ class RunUnitTests(_ClimoFixture):
         self.assertAlmostEqual(asset.stats_mean, 15.0)
 
         links = DerivationLink.objects.filter(derived_item=item)
-        self.assertEqual({l.source_staging_item_id for l in links}, {a.pk, b.pk})
+        self.assertEqual({l.source_item_id for l in links}, {a.pk, b.pk})
         self.assertEqual(links.first().recipe_id, "chirps-climatology")
 
         # ADR 0046 §13: the normal is held in the rainfall's source unit.

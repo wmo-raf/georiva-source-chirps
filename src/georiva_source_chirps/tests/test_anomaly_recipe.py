@@ -11,12 +11,7 @@ from django.test import TestCase as DjangoTestCase
 from georiva.organisations.testing import make_organisation
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.processing.engine import run_unit
-from georiva.staging.models import (
-    DerivationLink,
-    StagingAsset,
-    StagingCollection,
-    StagingItem,
-)
+from georiva.processing.models import DerivationLink
 from georiva_source_chirps.recipes.anomaly import ChirpsAnomalyRecipe
 
 UTC = timezone.utc
@@ -33,8 +28,8 @@ def _selector(source="chirps-monthly", climo=CLIMO_SLUG,
     product's (empty) config plus the binding the invocation layer merges in."""
     sel = {
         "inputs": [
-            {"role": "value", "collection": source, "tier": "staging"},
-            {"role": "baseline", "collection": climo, "tier": "published"},
+            {"role": "value", "collection": source},
+            {"role": "baseline", "collection": climo},
         ],
         "outputs": [
             {"role": "anomaly", "collection": anomaly},
@@ -47,7 +42,7 @@ def _selector(source="chirps-monthly", climo=CLIMO_SLUG,
 
 def _mock_writer():
     w = MagicMock()
-    w.write_cog.side_effect = lambda arr, path, *a, **k: path
+    w.write_cog.side_effect = lambda arr, path, *a, **k: (path, None)
     w.bucket.save.side_effect = lambda path, data: path
     return w
 
@@ -59,14 +54,10 @@ class _AnomalyFixture(DjangoTestCase):
         self.catalog = Catalog.objects.create(
             organisation=make_organisation(), name="CHIRPS", slug="chirps", file_format="geotiff"
         )
-        self.scol = StagingCollection.objects.create(
-            catalog=self.catalog, slug=self.SOURCE, name=self.SOURCE
-        )
         self.unit_mm, _ = Unit.objects.get_or_create(
             symbol="mm", defaults={"name": "millimetre"}
         )
-        # Source Variable lives on the raw published collection (slug == source),
-        # not on the staging asset (which has none in production).
+        # The raw rainfall is published as it arrives, into its own collection.
         self.src_col = Collection.objects.create(
             catalog=self.catalog, slug=self.SOURCE, name=self.SOURCE
         )
@@ -75,14 +66,15 @@ class _AnomalyFixture(DjangoTestCase):
             source_unit=self.unit_mm, unit=self.unit_mm, value_min=0, value_max=1000,
         )
 
-    def _stage(self, dt):
-        item = StagingItem.objects.create(
-            collection=self.scol, datetime=dt,
+    def _publish_raw(self, dt):
+        """One published raw rainfall slice valid at ``dt`` and its COG."""
+        item = Item.objects.create(
+            collection=self.src_col, time=dt,
             bounds=[0, 0, 1, 1], crs="EPSG:4326", width=2, height=3,
         )
-        StagingAsset.objects.create(
-            item=item, href=f"chirps/{dt:%Y%m}.tif", roles=["source"],
-            format="geotiff", checksum=f"sum-{dt:%Y%m}",
+        Asset.objects.create(
+            item=item, variable=self.src_var, format="cog", href=f"chirps/{dt:%Y%m}.tif",
+            roles=["data"], checksum=f"sum-{dt:%Y%m}",
         )
         return item
 
@@ -109,7 +101,7 @@ class _AnomalyFixture(DjangoTestCase):
     def _unit(self, si, quantity="anomaly", valid=datetime(2024, 6, 15, tzinfo=UTC)):
         out = RELATIVE_SLUG if quantity == "relative_anomaly" else ANOMALY_SLUG
         return {
-            "staging_item_id": si.pk, "source_collection": self.SOURCE,
+            "value_item_id": si.pk, "source_collection": self.SOURCE,
             "baseline_collection": CLIMO_SLUG, "output_collection": out,
             "resolution": "monthly",
             "valid_time": valid.isoformat(), "quantity": quantity,
@@ -117,10 +109,10 @@ class _AnomalyFixture(DjangoTestCase):
 
 
 class CandidateUnitsTests(_AnomalyFixture):
-    def test_staging_arrival_yields_one_unit_per_quantity(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
-        trigger = {"staging_item_id": si.pk, "collection_slug": self.SOURCE,
-                   **_selector()}
+    def test_raw_arrival_yields_one_unit_per_quantity(self):
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
+        trigger = {"published_item_id": si.pk, "collection_id": self.src_col.pk,
+                   "collection_slug": self.SOURCE, **_selector()}
 
         units = list(ChirpsAnomalyRecipe().candidate_units(trigger))
 
@@ -128,7 +120,7 @@ class CandidateUnitsTests(_AnomalyFixture):
             {u["quantity"] for u in units}, {"anomaly", "relative_anomaly"}
         )
         for u in units:
-            self.assertEqual(u["staging_item_id"], si.pk)
+            self.assertEqual(u["value_item_id"], si.pk)
             self.assertEqual(u["resolution"], "monthly")
             # Baseline + output collections come from the injected declaration,
             # with no baseline years in the slugs.
@@ -138,29 +130,40 @@ class CandidateUnitsTests(_AnomalyFixture):
         self.assertEqual(by_q["anomaly"], ANOMALY_SLUG)
         self.assertEqual(by_q["relative_anomaly"], RELATIVE_SLUG)
 
-    def test_published_trigger_is_ignored(self):
-        # Promotion outputs, climatology outputs, and its own outputs all arrive
-        # as published triggers; the anomaly consumes staging values only.
-        trigger = {"published_item_id": 7, "collection_slug": CLIMO_SLUG,
-                   **_selector()}
+    def test_an_item_outside_the_value_collection_is_ignored(self):
+        # Climatology normals and its own outputs arrive as published triggers
+        # too; the anomaly consumes raw rainfall arrivals only.
+        normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
+        trigger = {"published_item_id": normal.pk, "collection_id": normal.collection_id,
+                   "collection_slug": CLIMO_SLUG, **_selector()}
+        self.assertEqual(list(ChirpsAnomalyRecipe().candidate_units(trigger)), [])
+
+    def test_the_value_collection_is_matched_by_its_pinned_identity(self):
+        # A pinned value binding is matched by id, so an arrival in another
+        # collection that happens to share the declared slug is not taken.
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
+        selector = _selector()
+        selector["inputs"][0]["collection_id"] = self.src_col.pk + 1000
+        trigger = {"published_item_id": si.pk, "collection_id": self.src_col.pk,
+                   "collection_slug": self.SOURCE, **selector}
         self.assertEqual(list(ChirpsAnomalyRecipe().candidate_units(trigger)), [])
 
 
 class EnumerateUnitsTests(_AnomalyFixture):
-    def test_backfill_enumerates_every_staged_slice_times_quantities(self):
-        self._stage(datetime(2022, 6, 15, tzinfo=UTC))
-        self._stage(datetime(2023, 7, 10, tzinfo=UTC))
+    def test_backfill_enumerates_every_published_slice_times_quantities(self):
+        self._publish_raw(datetime(2022, 6, 15, tzinfo=UTC))
+        self._publish_raw(datetime(2023, 7, 10, tzinfo=UTC))
 
         units = list(ChirpsAnomalyRecipe().enumerate_units(_selector()))
 
-        # 2 staged slices × 2 quantities.
+        # 2 published slices × 2 quantities.
         self.assertEqual(len(units), 4)
         self.assertEqual({u["quantity"] for u in units}, {"anomaly", "relative_anomaly"})
         self.assertTrue(all(u["resolution"] == "monthly" for u in units))
 
     def test_backfill_respects_a_year_range(self):
-        self._stage(datetime(2022, 6, 15, tzinfo=UTC))
-        self._stage(datetime(2030, 6, 15, tzinfo=UTC))
+        self._publish_raw(datetime(2022, 6, 15, tzinfo=UTC))
+        self._publish_raw(datetime(2030, 6, 15, tzinfo=UTC))
 
         units = list(ChirpsAnomalyRecipe().enumerate_units(
             _selector(year_range=[2000, 2025])
@@ -172,7 +175,7 @@ class EnumerateUnitsTests(_AnomalyFixture):
 
 class ResolveInputsTests(_AnomalyFixture):
     def test_resolves_value_slice_and_the_matching_published_normal(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
         # The June normal is keyed on the sentinel-year slot time 1991-06-01.
         normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
 
@@ -182,7 +185,7 @@ class ResolveInputsTests(_AnomalyFixture):
         self.assertEqual([i.pk for i in resolved["baseline"].items], [normal.pk])
 
     def test_baseline_absent_when_the_normal_is_not_built_yet(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))  # no normal published
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))  # no normal published
 
         resolved = ChirpsAnomalyRecipe().resolve_inputs(self._unit(si))
 
@@ -199,7 +202,7 @@ class IdBasedResolutionTests(_AnomalyFixture):
     rename of the climatology collection's slug can't break the anomaly."""
 
     def test_baseline_join_resolves_by_id_after_a_climo_slug_rename(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
         normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
         climo_col = normal.collection
 
@@ -224,7 +227,7 @@ class RunUnitTests(_AnomalyFixture):
             return run_unit(recipe, unit, writer=self.writer)
 
     def test_absolute_anomaly_is_value_minus_normal_with_dual_lineage(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
         normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
         value_arr = np.full((3, 2), 30.0, dtype="float32")
         normal_arr = np.full((3, 2), 20.0, dtype="float32")
@@ -241,11 +244,11 @@ class RunUnitTests(_AnomalyFixture):
         self.assertAlmostEqual(asset.stats_mean, 10.0)  # 30 - 20
 
         links = DerivationLink.objects.filter(derived_item=item)
-        self.assertEqual(links.filter(source_staging_item=si).count(), 1)
-        self.assertEqual(links.filter(source_published_item=normal).count(), 1)
+        self.assertEqual(links.filter(source_item=si).count(), 1)
+        self.assertEqual(links.filter(source_item=normal).count(), 1)
 
     def test_relative_anomaly_uses_a_distinct_collection_and_is_a_ratio(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
         self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
         value_arr = np.full((3, 2), 30.0, dtype="float32")
         normal_arr = np.full((3, 2), 20.0, dtype="float32")
@@ -260,7 +263,7 @@ class RunUnitTests(_AnomalyFixture):
     def test_output_variables_hold_the_declared_output_unit(self):
         # ADR 0046 §13: an absolute anomaly is a difference in the rainfall's
         # (difference) unit — mm stays mm; a relative anomaly is dimensionless.
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
         self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
         arr = np.full((3, 2), 30.0, dtype="float32")
 
@@ -272,7 +275,7 @@ class RunUnitTests(_AnomalyFixture):
             self.assertEqual((variable.source_unit.symbol, variable.unit.symbol), (symbol, symbol))
 
     def test_relative_anomaly_is_nodata_where_the_normal_is_zero(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
         self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
         value_arr = np.full((3, 2), 5.0, dtype="float32")
         normal_arr = np.zeros((3, 2), dtype="float32")  # arid / dry-season slot
@@ -290,7 +293,7 @@ class DerivationProvenanceTests(_AnomalyFixture):
     Provenance, so its sourceless Variables can be edited (georiva #711)."""
 
     def test_the_fallback_stamps_the_collection_it_creates(self):
-        si = self._stage(datetime(2024, 6, 15, tzinfo=UTC))
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
 
         collection = ChirpsAnomalyRecipe()._published_collection(self._unit(si), self.catalog)
 
