@@ -9,9 +9,9 @@ baseline in ``georiva:slot`` and ``georiva:baseline``. A place with fewer than
 """
 
 from georiva.geoprocessing import slots
-from georiva.processing.workflows.templates import ProductTemplate, TemplateInput, workflow_file
+from georiva.processing.workflows.templates import Match, ProductTemplate, TemplateInput, workflow_file
 
-from .constants import CHIRPS_BASELINE, DEFAULT_MIN_COUNT, RESOLUTIONS, climatology_slug
+from .constants import CHIRPS_BASELINE, DEFAULT_MIN_COUNT, RESOLUTIONS, climatology_slug, source_slug
 
 WORKFLOW = workflow_file(__file__, "workflows/slot_normal.json")
 #: The baseline as a fixed product's range: from its first year up to the year after its last.
@@ -34,6 +34,8 @@ def normal_template(resolution: str) -> ProductTemplate:
                 "load",
                 f"CHIRPS {resolution} rainfall",
                 help=f"The {resolution} rainfall to average over the baseline: CHIRPS {resolution.title()}.",
+                # Suggested for the collection a CHIRPS feed makes at this resolution (GeoRiva ADR 0066 §22).
+                match=Match(collections=(f"georiva_source_chirps/{source_slug(resolution)}",)),
             )
         ],
         arguments={"range": BASELINE_RANGE, "slot": slots.every(slot), "min_count": DEFAULT_MIN_COUNT},

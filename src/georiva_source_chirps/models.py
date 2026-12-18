@@ -30,6 +30,8 @@ COLLECTIONS = {
                 "name": "Precipitation",
                 "source_units": "mm",
                 "source_variable": "band_1",
+                # What it measures (GeoRiva ADR 0066 §19): products are suggested for it by this.
+                "standard_name": "precipitation_amount",
                 # The rain that fell over the period each value stands for (GeoRiva ADR 0051).
                 "time_statistic": "sum",
                 "statistic_window": "preceding_interval",
@@ -47,6 +49,8 @@ COLLECTIONS = {
                 "name": "Precipitation",
                 "source_units": "mm",
                 "source_variable": "band_1",
+                # What it measures (GeoRiva ADR 0066 §19): products are suggested for it by this.
+                "standard_name": "precipitation_amount",
                 # The rain that fell over the period each value stands for (GeoRiva ADR 0051).
                 "time_statistic": "sum",
                 "statistic_window": "preceding_interval",
@@ -64,6 +68,8 @@ COLLECTIONS = {
                 "name": "Precipitation",
                 "source_units": "mm",
                 "source_variable": "band_1",
+                # What it measures (GeoRiva ADR 0066 §19): products are suggested for it by this.
+                "standard_name": "precipitation_amount",
                 # The rain that fell over the period each value stands for (GeoRiva ADR 0051).
                 "time_statistic": "sum",
                 "statistic_window": "preceding_interval",
