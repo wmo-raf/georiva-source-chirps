@@ -2,10 +2,12 @@
 ChirpsAnomalyRecipe — the rolling per-calendar-slot anomaly (Stage 2).
 
 Event-driven: each arriving CHIRPS slice yields one anomaly per quantity
-(absolute mm and relative percent-of-normal) against the matching published
-climatology slot. The slice is the ``value`` input (a published raw rainfall
-Item); the normal is the ``baseline`` input, joined by the slot's sentinel-year
-time.
+(absolute mm and relative percent-of-normal) against the normal for its calendar
+slot. The slice is the ``value`` input (a published raw rainfall Item); the
+normal is the ``baseline`` input: the Item of the normal's collection — a product
+made from the plugin's normal template — whose ``georiva:slot`` is the slice's
+slot, whatever its year (GeoRiva ADR 0066 §17). The normal's collection is named
+by the product's ``normal`` setting, in the raw collection's catalog.
 
 See docs/adr/0007-chirps-rolling-anomaly-product-structure.md and issue #2.
 """
@@ -16,6 +18,7 @@ from typing import Iterable
 import numpy as np
 
 from georiva.core.unit_utils import difference_unit
+from georiva.geoprocessing import slots
 from georiva.processing.recipe import (
     SOURCE_UNIT,
     BaseRecipe,
@@ -26,8 +29,7 @@ from georiva.processing.recipe import (
 )
 from georiva.processing.registry import RecipeRegistry
 
-from georiva_source_chirps.constants import resolution_of
-from georiva_source_chirps.periods import slot_time
+from georiva_source_chirps.constants import climatology_slug, resolution_of
 from georiva_source_chirps.recipes.stats import array_stats
 
 # The two quantities every arriving slice produces, mapped to the output role
@@ -55,9 +57,15 @@ def _value_collection(selector: dict) -> str:
     return _input_collection(selector, "value")
 
 
-def _baseline_collection(selector: dict) -> str:
-    """The climatology collection slug from the declared inputs."""
-    return _input_collection(selector, "baseline")
+def _baseline_collection(selector: dict, resolution: str) -> str:
+    """The address name of the normal's collection: the product's ``normal`` setting."""
+    return selector.get("normal") or climatology_slug(resolution)
+
+
+def _slot_of(moment, resolution: str) -> dict:
+    """The calendar slot of a CHIRPS slice, as a normal's ``georiva:slot`` says it."""
+    kind = slots.of_time_resolution(resolution)
+    return {"resolution": kind, "index": slots.index(moment, kind)}
 
 
 def _output_for_quantity(selector: dict, quantity: str) -> str:
@@ -99,6 +107,9 @@ class ChirpsAnomalyRecipe(BaseRecipe):
     def _is_value_arrival(selector) -> bool:
         from georiva.processing.recipe import binding_input_collection_id
 
+        if not any(ref.get("role") == "value" for ref in selector.get("inputs", [])):
+            # Another product's output, sent to every recipe with no binding of this one's.
+            return False
         value_id = binding_input_collection_id(selector, "value")
         if value_id is not None and selector.get("collection_id") is not None:
             return selector["collection_id"] == value_id
@@ -120,10 +131,9 @@ class ChirpsAnomalyRecipe(BaseRecipe):
         )
 
         source = _value_collection(selector)
-        baseline_collection = _baseline_collection(selector)
         source_id = binding_input_collection_id(selector, "value")
-        baseline_id = binding_input_collection_id(selector, "baseline")
         resolution = resolution_of(source_id, source)
+        baseline_collection = _baseline_collection(selector, resolution)
         for quantity in QUANTITIES:
             role = QUANTITY_OUTPUT_ROLE[quantity]
             yield {
@@ -131,7 +141,6 @@ class ChirpsAnomalyRecipe(BaseRecipe):
                 "source_collection": source,
                 "source_collection_id": source_id,
                 "baseline_collection": baseline_collection,
-                "baseline_collection_id": baseline_id,
                 "output_collection": _output_for_quantity(selector, quantity),
                 "output_collection_id": binding_output_collection_id(selector, role),
                 "resolution": resolution,
@@ -196,31 +205,34 @@ class ChirpsAnomalyRecipe(BaseRecipe):
         return [item], list(item.assets.all())
     
     def _baseline(self, unit):
-        """The published normal for this slice's calendar slot,
-        located in the declared climatology collection by the slot's
-        sentinel-year ``Item.time``."""
-        from datetime import datetime, timezone
+        """The published normal for this slice's calendar slot: the Item of the
+        normal's collection, in the slice's catalog, whose ``georiva:slot`` is the
+        slice's. Matched on the slot, never on the year."""
+        from datetime import datetime
 
         from georiva.core.models import Item
 
-        dt = datetime.fromisoformat(unit["valid_time"])
-        join_time = slot_time(dt, unit["resolution"]).replace(tzinfo=timezone.utc)
-        qs = Item.objects.prefetch_related("assets")
-        baseline_id = unit.get("baseline_collection_id")
-        if baseline_id is not None:
-            qs = qs.filter(collection_id=baseline_id, time=join_time)
-        else:
-            qs = qs.filter(collection__slug=unit["baseline_collection"], time=join_time)
-        item = qs.first()
+        value_items, _ = self._value(unit)
+        if not value_items:
+            return [], []
+        slot = _slot_of(datetime.fromisoformat(unit["valid_time"]), unit["resolution"])
+        item = (
+            Item.objects.prefetch_related("assets")
+            .filter(
+                collection__catalog_id=value_items[0].collection.catalog_id,
+                collection__slug=unit["baseline_collection"],
+                **{"properties__georiva:slot": slot},
+            )
+            .order_by("-time")
+            .first()
+        )
         if item is None:
             return [], []
         return [item], list(item.assets.all())
 
     def outputs(self, unit: ProductionUnit) -> OutputItem:
         from datetime import datetime
-        
-        from georiva_source_chirps.periods import slot_index
-        
+
         value_items, _ = self._value(unit)
         first = value_items[0]
         collection = self._published_collection(unit, first.collection.catalog)
@@ -232,7 +244,7 @@ class ChirpsAnomalyRecipe(BaseRecipe):
             properties={"anomaly": {
                 "resolution": unit["resolution"], "quantity": unit["quantity"],
                 "valid_time": unit["valid_time"],
-                "slot": slot_index(valid, unit["resolution"]),
+                "slot": _slot_of(valid, unit["resolution"])["index"],
             }},
         )
     

@@ -7,7 +7,8 @@ class GeorivaSourceChirpsConfig(AppConfig):
     verbose_name = "GeoRiva CHIRPS"
 
     def ready(self):
-        # Import the derivation recipes so they register on the engine at
-        # startup — required in *every* process (web + georiva-processing
-        # worker), or units drop with "Unknown recipe". See docs/adr/0007.
-        from georiva_source_chirps.recipes import anomaly, climatology  # noqa: F401
+        # Import the anomaly recipe so it registers on the engine at startup —
+        # required in *every* process (web + georiva-processing worker), or units
+        # drop with "Unknown recipe". The normal is a product template
+        # (product_templates.py), not a recipe.
+        from georiva_source_chirps.recipes import anomaly  # noqa: F401

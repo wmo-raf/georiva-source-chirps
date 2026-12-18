@@ -142,8 +142,10 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
     # =========================================================================
     # Derived products (ADR-0008)
     #
-    # The raw CHIRPS rainfall is published as it arrives; the products declared
-    # here read it from its published collection.
+    # The raw CHIRPS rainfall is published as it arrives. Its normal per calendar
+    # slot is a product a data manager makes from this plugin's templates
+    # (product_templates.py); the anomaly declared here reads that normal, from the
+    # collection its "normal" setting names in the feed's catalog.
     # =========================================================================
 
     def get_derived_products(self):
@@ -155,8 +157,6 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
         )
 
         from .constants import (
-            CHIRPS_BASELINE,
-            DEFAULT_MIN_COUNT,
             anomaly_slug,
             climatology_slug,
             relative_anomaly_slug,
@@ -169,57 +169,27 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
             resolution = resolution_from_slug(key)
             raw = source_slug(resolution)
             products.append(DerivedProductDefinition(
-                key=climatology_slug(resolution),
-                recipe_type="chirps-climatology",
-                label=f"CHIRPS {resolution} climatology",
-                description=(
-                    f"Build the per-calendar-slot {resolution} rainfall normal "
-                    "over a baseline window — the reference the anomaly subtracts "
-                    "against. Run manually once the raw record is published."
-                ),
-                config_schema=(
-                    ConfigField(key="baseline_start", type="int",
-                                default=CHIRPS_BASELINE[0]),
-                    ConfigField(key="baseline_end", type="int",
-                                default=CHIRPS_BASELINE[1]),
-                    ConfigField(key="min_count", type="int",
-                                default=DEFAULT_MIN_COUNT),
-                ),
-                inputs=(InputRef(role="value", collection=raw),),
-                outputs=(OutputRef(
-                    role="climatology",
-                    collection=climatology_slug(resolution),
-                    title=f"CHIRPS {resolution} climatology",
-                    description=(
-                        f"Per-calendar-slot {resolution} rainfall normal over the "
-                        "baseline window — the anomaly's reference. Internal: read "
-                        "by the engine, not served."
-                    ),
-                    visibility="internal",
-                ),),
-                trigger_mode="manual",
-            ))
-            products.append(DerivedProductDefinition(
                 key=anomaly_slug(resolution),
                 recipe_type="chirps-anomaly",
                 label=f"CHIRPS {resolution} anomaly",
                 description=(
                     f"On each arriving {resolution} slice, emit its absolute and "
-                    "relative rainfall anomaly against the matching climatology "
-                    "normal for the calendar slot."
+                    "relative rainfall anomaly against the normal for its calendar "
+                    f"slot: make the normal first, from the 'CHIRPS {resolution} "
+                    "normal' product template."
                 ),
-                config_schema=(),
-                inputs=(
-                    InputRef(role="value", collection=raw),
-                    InputRef(role="baseline", collection=climatology_slug(resolution)),
+                config_schema=(
+                    # The address name of the normal's collection, in this feed's catalog.
+                    ConfigField(key="normal", type="str", default=climatology_slug(resolution)),
                 ),
+                inputs=(InputRef(role="value", collection=raw),),
                 outputs=(
                     OutputRef(
                         role="anomaly", collection=anomaly_slug(resolution),
                         title=f"CHIRPS {resolution} anomaly",
                         description=(
                             f"Absolute {resolution} rainfall departure from the "
-                            "climatology normal for the calendar slot."
+                            "normal for the calendar slot."
                         ),
                     ),
                     OutputRef(
@@ -228,7 +198,7 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
                         title=f"CHIRPS {resolution} relative anomaly",
                         description=(
                             f"{resolution.title()} rainfall anomaly as a percentage "
-                            "of the climatology normal."
+                            "of the normal for the calendar slot."
                         ),
                     ),
                 ),

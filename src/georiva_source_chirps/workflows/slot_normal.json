@@ -1,0 +1,19 @@
+{
+  "process_graph": {
+    "load": {
+      "process_id": "load_collection",
+      "description": "The rainfall of every year in the baseline",
+      "arguments": {"id": "", "bands": [], "temporal_extent": {"from_parameter": "range"}}
+    },
+    "normal": {
+      "process_id": "slot_normal",
+      "description": "The mean rainfall of each place in one calendar slot, over the baseline's years",
+      "arguments": {
+        "data": {"from_node": "load"},
+        "slot": {"from_parameter": "slot"},
+        "min_count": {"from_parameter": "min_count"}
+      },
+      "result": true
+    }
+  }
+}

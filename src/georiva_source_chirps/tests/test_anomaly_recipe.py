@@ -16,7 +16,7 @@ from georiva_source_chirps.recipes.anomaly import ChirpsAnomalyRecipe
 
 UTC = timezone.utc
 
-# One climatology collection per resolution — the baseline is config, not slug.
+# The normal's collection: a product made from the plugin's normal template.
 CLIMO_SLUG = "chirps-monthly-climatology"
 ANOMALY_SLUG = "chirps-monthly-anomaly"
 RELATIVE_SLUG = "chirps-monthly-relative-anomaly"
@@ -27,9 +27,9 @@ def _selector(source="chirps-monthly", climo=CLIMO_SLUG,
     """An anomaly selector in the injected-declaration shape (ADR-0008): the
     product's (empty) config plus the binding the invocation layer merges in."""
     sel = {
+        "normal": climo,
         "inputs": [
             {"role": "value", "collection": source},
-            {"role": "baseline", "collection": climo},
         ],
         "outputs": [
             {"role": "anomaly", "collection": anomaly},
@@ -78,10 +78,11 @@ class _AnomalyFixture(DjangoTestCase):
         )
         return item
 
-    def _publish_normal(self, time, checksum="normal-jun"):
-        """A published climatology Item (one calendar slot's normal) + its COG."""
+    def _publish_normal(self, month=6, time=None, checksum="normal-jun", slug=CLIMO_SLUG):
+        """A published normal of one calendar month over 1991–2020 + its COG: an Item
+        whose ``georiva:slot`` says the month, stored at it in 1991 unless ``time`` says otherwise."""
         col, _ = Collection.objects.get_or_create(
-            catalog=self.catalog, slug=CLIMO_SLUG, defaults={"name": CLIMO_SLUG}
+            catalog=self.catalog, slug=slug, defaults={"name": slug}
         )
         var, _ = Variable.objects.get_or_create(
             collection=col, slug="precip",
@@ -89,8 +90,12 @@ class _AnomalyFixture(DjangoTestCase):
                       "value_min": 0, "value_max": 1000},
         )
         item = Item.objects.create(
-            collection=col, time=time, bounds=[0, 0, 1, 1], crs="EPSG:4326",
-            width=2, height=3,
+            collection=col, time=time or datetime(1991, month, 1, tzinfo=UTC),
+            bounds=[0, 0, 1, 1], crs="EPSG:4326", width=2, height=3,
+            properties={
+                "georiva:slot": {"resolution": "month", "index": month},
+                "georiva:baseline": [1991, 2020],
+            },
         )
         Asset.objects.create(
             item=item, variable=var, format="cog", href=f"{CLIMO_SLUG}.tif",
@@ -133,9 +138,15 @@ class CandidateUnitsTests(_AnomalyFixture):
     def test_an_item_outside_the_value_collection_is_ignored(self):
         # Climatology normals and its own outputs arrive as published triggers
         # too; the anomaly consumes raw rainfall arrivals only.
-        normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
+        normal = self._publish_normal()
         trigger = {"published_item_id": normal.pk, "collection_id": normal.collection_id,
                    "collection_slug": CLIMO_SLUG, **_selector()}
+        self.assertEqual(list(ChirpsAnomalyRecipe().candidate_units(trigger)), [])
+
+    def test_an_arrival_sent_with_no_binding_is_not_this_products(self):
+        # Another product's output is sent to every recipe, with no anomaly binding.
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
+        trigger = {"published_item_id": si.pk, "collection_id": self.src_col.pk, "collection_slug": self.SOURCE}
         self.assertEqual(list(ChirpsAnomalyRecipe().candidate_units(trigger)), [])
 
     def test_the_value_collection_is_matched_by_its_pinned_identity(self):
@@ -176,8 +187,8 @@ class EnumerateUnitsTests(_AnomalyFixture):
 class ResolveInputsTests(_AnomalyFixture):
     def test_resolves_value_slice_and_the_matching_published_normal(self):
         si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
-        # The June normal is keyed on the sentinel-year slot time 1991-06-01.
-        normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
+        self._publish_normal(month=7)
+        normal = self._publish_normal(month=6)
 
         resolved = ChirpsAnomalyRecipe().resolve_inputs(self._unit(si))
 
@@ -196,26 +207,29 @@ class ResolveInputsTests(_AnomalyFixture):
         )
 
 
-class IdBasedResolutionTests(_AnomalyFixture):
-    """The published baseline (climatology normal) is joined by the pinned
-    collection identity, not the declared slug (ADR-0010 §5), so an operator
-    rename of the climatology collection's slug can't break the anomaly."""
+class SlotMatchTests(_AnomalyFixture):
+    """The normal is matched on its calendar slot, never on the year it is stored under
+    (GeoRiva ADR 0066 §17), in the collection the product's ``normal`` setting names."""
 
-    def test_baseline_join_resolves_by_id_after_a_climo_slug_rename(self):
+    def test_a_normal_stored_under_another_year_is_matched_by_its_slot(self):
         si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
-        normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
-        climo_col = normal.collection
+        normal = self._publish_normal(month=6, time=datetime(1981, 6, 1, tzinfo=UTC))
 
-        # Operator renames the climatology collection AFTER enablement.
-        climo_col.slug = "climo-renamed-by-operator"
-        climo_col.save(update_fields=["slug"])
-
-        # The pinned baseline_collection_id survives the rename; the slug in the
-        # unit is now stale, so a slug join would miss the normal.
-        unit = {**self._unit(si), "baseline_collection_id": climo_col.pk}
-        resolved = ChirpsAnomalyRecipe().resolve_inputs(unit)
+        resolved = ChirpsAnomalyRecipe().resolve_inputs(self._unit(si))
 
         self.assertEqual([i.pk for i in resolved["baseline"].items], [normal.pk])
+
+    def test_the_normal_is_read_from_the_collection_the_setting_names(self):
+        si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
+        self._publish_normal(month=6)
+        other = self._publish_normal(month=6, slug="june-normal-1981-2010", checksum="other")
+        trigger = {"published_item_id": si.pk, "collection_id": self.src_col.pk,
+                   "collection_slug": self.SOURCE, **_selector(climo="june-normal-1981-2010")}
+
+        (unit, _) = ChirpsAnomalyRecipe().candidate_units(trigger)
+        resolved = ChirpsAnomalyRecipe().resolve_inputs(unit)
+
+        self.assertEqual([i.pk for i in resolved["baseline"].items], [other.pk])
 
 
 class RunUnitTests(_AnomalyFixture):
@@ -228,7 +242,7 @@ class RunUnitTests(_AnomalyFixture):
 
     def test_absolute_anomaly_is_value_minus_normal_with_dual_lineage(self):
         si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
-        normal = self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
+        normal = self._publish_normal()
         value_arr = np.full((3, 2), 30.0, dtype="float32")
         normal_arr = np.full((3, 2), 20.0, dtype="float32")
 
@@ -249,7 +263,7 @@ class RunUnitTests(_AnomalyFixture):
 
     def test_relative_anomaly_uses_a_distinct_collection_and_is_a_ratio(self):
         si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
-        self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
+        self._publish_normal()
         value_arr = np.full((3, 2), 30.0, dtype="float32")
         normal_arr = np.full((3, 2), 20.0, dtype="float32")
 
@@ -264,7 +278,7 @@ class RunUnitTests(_AnomalyFixture):
         # ADR 0046 §13: an absolute anomaly is a difference in the rainfall's
         # (difference) unit — mm stays mm; a relative anomaly is dimensionless.
         si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
-        self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
+        self._publish_normal()
         arr = np.full((3, 2), 30.0, dtype="float32")
 
         absolute = Item.objects.get(pk=self._run(self._unit(si, "anomaly"), arr, arr).item_id)
@@ -276,7 +290,7 @@ class RunUnitTests(_AnomalyFixture):
 
     def test_relative_anomaly_is_nodata_where_the_normal_is_zero(self):
         si = self._publish_raw(datetime(2024, 6, 15, tzinfo=UTC))
-        self._publish_normal(datetime(1991, 6, 1, tzinfo=UTC))
+        self._publish_normal()
         value_arr = np.full((3, 2), 5.0, dtype="float32")
         normal_arr = np.zeros((3, 2), dtype="float32")  # arid / dry-season slot
 

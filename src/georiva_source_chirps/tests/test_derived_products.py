@@ -1,8 +1,8 @@
 """CHIRPS derived-product declarations (ADR-0008).
 
 CHIRPSDataFeed.get_derived_products() declares, per selected resolution, the
-products derived from the raw CHIRPS rainfall, which is published as it
-arrives.
+anomaly of the raw CHIRPS rainfall, which is published as it arrives. The normal
+it reads is a product made from the plugin's templates, not declared here.
 """
 from django.test import TestCase
 
@@ -49,7 +49,7 @@ class DeclarationTests(TestCase):
 
         recipes = {p.recipe_type for p in feed.get_derived_products()}
 
-        self.assertEqual(recipes, {"chirps-climatology", "chirps-anomaly"})
+        self.assertEqual(recipes, {"chirps-anomaly"})
 
     def test_saved_feed_declares_the_same_products_as_the_transient_stash(self):
         catalog = Catalog.objects.create(
@@ -71,59 +71,7 @@ class DeclarationTests(TestCase):
         }
 
         self.assertEqual(saved, transient)
-        self.assertEqual(saved, {
-            ("chirps-monthly-climatology", "chirps-climatology"),
-            ("chirps-monthly-anomaly", "chirps-anomaly"),
-        })
-
-
-class ClimatologyProductTests(TestCase):
-    def _climatology(self, feed):
-        return next(
-            p for p in feed.get_derived_products()
-            if p.recipe_type == "chirps-climatology"
-        )
-
-    def test_declares_a_manual_climatology_product_per_resolution(self):
-        product = self._climatology(_transient_feed("chirps-monthly"))
-
-        self.assertEqual(product.key, "chirps-monthly-climatology")
-        self.assertEqual(product.recipe_type, "chirps-climatology")
-        self.assertEqual(product.trigger_mode, "manual")
-        self.assertEqual(
-            product.inputs,
-            (InputRef(role="value", collection="chirps-monthly"),),
-        )
-        # Output slug drops the baseline years: one climatology collection per
-        # resolution (ADR-0008). It is declared internal — a derivation
-        # intermediate (the anomaly's baseline), never served.
-        out = product.outputs[0]
-        self.assertEqual(
-            (out.role, out.collection),
-            ("climatology", "chirps-monthly-climatology"),
-        )
-        self.assertEqual(out.title, "CHIRPS monthly climatology")
-        self.assertTrue(out.description)
-        self.assertEqual(out.visibility, "internal")
-
-    def test_config_schema_exposes_baseline_and_min_count_with_defaults(self):
-        from georiva_source_chirps.constants import CHIRPS_BASELINE
-
-        product = self._climatology(_transient_feed("chirps-monthly"))
-        schema = {f.key: f for f in product.config_schema}
-
-        self.assertEqual(set(schema), {"baseline_start", "baseline_end", "min_count"})
-        self.assertEqual(schema["baseline_start"].default, CHIRPS_BASELINE[0])
-        self.assertEqual(schema["baseline_end"].default, CHIRPS_BASELINE[1])
-        self.assertEqual(schema["baseline_start"].type, "int")
-
-    def test_config_validates_and_coerces_operator_values(self):
-        product = self._climatology(_transient_feed("chirps-monthly"))
-
-        cleaned = product.validate_config({"baseline_start": "1981", "min_count": "10"})
-
-        self.assertEqual(cleaned["baseline_start"], 1981)
-        self.assertEqual(cleaned["min_count"], 10)
+        self.assertEqual(saved, {("chirps-monthly-anomaly", "chirps-anomaly")})
 
 
 class AnomalyProductTests(TestCase):
@@ -139,18 +87,13 @@ class AnomalyProductTests(TestCase):
         self.assertEqual(product.key, "chirps-monthly-anomaly")
         self.assertEqual(product.recipe_type, "chirps-anomaly")
         self.assertEqual(product.trigger_mode, "event")
-        self.assertEqual(product.config_schema, ())
 
-    def test_consumes_the_raw_value_and_the_published_climatology_baseline(self):
+    def test_consumes_the_raw_value_and_names_the_normals_collection_in_a_setting(self):
         product = self._anomaly(_transient_feed("chirps-monthly"))
 
-        self.assertEqual(
-            product.inputs,
-            (
-                InputRef(role="value", collection="chirps-monthly"),
-                InputRef(role="baseline", collection="chirps-monthly-climatology"),
-            ),
-        )
+        self.assertEqual(product.inputs, (InputRef(role="value", collection="chirps-monthly"),))
+        (normal,) = product.config_schema
+        self.assertEqual((normal.key, normal.type, normal.default), ("normal", "str", "chirps-monthly-climatology"))
 
     def test_emits_absolute_and_relative_anomaly_collections_without_baseline_years(self):
         product = self._anomaly(_transient_feed("chirps-monthly"))

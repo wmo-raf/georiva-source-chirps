@@ -1,10 +1,8 @@
 """Shared CHIRPS derivation constants.
 
-``CHIRPS_BASELINE`` is the single source of truth for the climatology window —
-the WMO standard normal — used as the default by the scheduled climatology
-recipe and read directly by the event-driven anomaly recipe to locate the
-normal it joins. Keeping it in one place stops the two stages drifting to a slug
-that was never built. See docs/adr/0007.
+``CHIRPS_BASELINE`` is the baseline the normal templates suggest — the WMO
+standard normal — and ``climatology_slug`` the address name they suggest for the
+normal's collection, which the anomaly recipe reads by default.
 """
 from __future__ import annotations
 
@@ -12,8 +10,8 @@ from __future__ import annotations
 CHIRPS_BASELINE = (1991, 2020)
 
 # A normal built from too few years is a weak reference everything downstream
-# subtracts against, so a slot below this many contributing slices is skipped.
-# The single source for the climatology product's min_count ConfigField default.
+# subtracts against, so a place with fewer years than this has no normal.
+# What the normal templates suggest for slot_normal's min_count.
 DEFAULT_MIN_COUNT = 25
 
 # CHIRPS resolutions, as the trailing token of a source collection slug.
@@ -65,8 +63,9 @@ def source_slug(resolution: str) -> str:
 
 
 def climatology_slug(resolution: str) -> str:
-    """The per-slot normal (internal) collection slug, e.g.
-    ``chirps-monthly-climatology``. Used by the climatology/anomaly products."""
+    """The address name of the per-slot normal's collection, e.g.
+    ``chirps-monthly-climatology``: what the normal template suggests, and the
+    anomaly recipe reads unless told another."""
     return f"chirps-{resolution}-climatology"
 
 
