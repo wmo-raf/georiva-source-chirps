@@ -53,3 +53,13 @@ def anomaly_slug(resolution: str) -> str:
 def rolling_total_slug(dekads: int) -> str:
     """The address name the rolling total template suggests, e.g. ``chirps-3-dekad-total``."""
     return f"chirps-{dekads}-dekad-total"
+
+
+def spi_slug(resolution: str, scale: int) -> str:
+    """The address name the SPI template suggests, e.g. ``chirps-monthly-spi-3``."""
+    return f"chirps-{resolution}-spi-{scale}"
+
+
+def spi_fit_slug(resolution: str, scale: int) -> str:
+    """The address name the SPI fit template suggests, e.g. ``chirps-monthly-spi-3-fit``."""
+    return f"{spi_slug(resolution, scale)}-fit"
