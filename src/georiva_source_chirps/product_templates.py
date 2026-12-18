@@ -12,6 +12,11 @@ period, as it arrives, against the normal of its calendar slot, as an absolute
 anomaly (mm) and a relative one (no unit). ``relative`` is a variant making a
 collection per value. Accepting it offers the organisation's normal of that
 resolution, or makes one first.
+
+**The 3-dekad total**: each dekad, as it arrives, with the two dekads before it,
+added up — the rain of the last month or so, the accumulation a 3-dekad drought
+index (SPI-3) is computed from. It reads a lookback window of three dekads: it is
+made once all three are there, and made again when any of them is corrected.
 """
 
 from georiva.geoprocessing import slots
@@ -23,11 +28,15 @@ from .constants import (
     RESOLUTIONS,
     anomaly_slug,
     climatology_slug,
+    rolling_total_slug,
     source_slug,
 )
 
 WORKFLOW = workflow_file(__file__, "workflows/slot_normal.json")
 ANOMALY_WORKFLOW = workflow_file(__file__, "workflows/slot_anomaly.json")
+ROLLING_TOTAL_WORKFLOW = workflow_file(__file__, "workflows/rolling_total.json")
+#: How many dekads the rolling total adds up.
+ROLLING_DEKADS = 3
 #: The baseline as a fixed product's range: from its first year up to the year after its last.
 BASELINE_RANGE = [f"{CHIRPS_BASELINE[0]}-01-01T00:00:00Z", f"{CHIRPS_BASELINE[1] + 1}-01-01T00:00:00Z"]
 
@@ -96,7 +105,32 @@ def anomaly_template(resolution: str) -> ProductTemplate:
     )
 
 
+def rolling_total_template() -> ProductTemplate:
+    """Each arriving dekad of CHIRPS rainfall with the two dekads before it, added up."""
+    return ProductTemplate(
+        id="chirps:3-dekad-total",
+        name="CHIRPS 3-dekad total",
+        summary=(
+            "The rain of each new dekad and the two before it, for each place: how wet the last month "
+            "has been, the accumulation a 3-dekad drought index is computed from."
+        ),
+        workflow=ROLLING_TOTAL_WORKFLOW,
+        inputs=[
+            TemplateInput(
+                "value",
+                "CHIRPS dekadal rainfall",
+                help="The dekadal rainfall to add up: CHIRPS Dekadal.",
+                match=_rainfall("dekadal"),
+            )
+        ],
+        arguments={"lookback": ROLLING_DEKADS},
+        run_mode="per_arrival",
+        display={"output_variable": "precip", "slug": rolling_total_slug(ROLLING_DEKADS)},
+    )
+
+
 TEMPLATES = [
     *(normal_template(resolution) for resolution in RESOLUTIONS),
     *(anomaly_template(resolution) for resolution in RESOLUTIONS),
+    rolling_total_template(),
 ]

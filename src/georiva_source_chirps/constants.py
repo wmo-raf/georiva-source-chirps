@@ -48,3 +48,8 @@ def anomaly_slug(resolution: str) -> str:
     """The address name the anomaly template suggests, e.g. ``chirps-monthly-anomaly``. Its relative
     anomaly is the collection beside it, ``chirps-monthly-anomaly-relative``."""
     return f"chirps-{resolution}-anomaly"
+
+
+def rolling_total_slug(dekads: int) -> str:
+    """The address name the rolling total template suggests, e.g. ``chirps-3-dekad-total``."""
+    return f"chirps-{dekads}-dekad-total"
