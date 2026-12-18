@@ -31,10 +31,10 @@ DEKADAL = "chirps:dekadal-normal"
 
 
 def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued; another recipe's is not run."""
+    """A product's unit task, run where it is queued; another engine type's is not run."""
     from georiva.processing.tasks import run_unit_task
 
-    if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
         return run_unit_task.apply(kwargs=kwargs)
     return None
 
@@ -70,7 +70,7 @@ class TemplateTests(NormalTemplateTestCase):
             inputs={"load": self.precip},
         )
         products.publish(product)
-        products.run(product, dispatch=False)
+        products.run_units(product, dispatch=False)
         product.refresh_from_db()
 
         # 36 units; only the two June dekads have data.

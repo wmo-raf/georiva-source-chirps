@@ -29,7 +29,7 @@ def _run_inline(**kwargs):
     """A product's unit task, run where it is queued."""
     from georiva.processing.tasks import run_unit_task
 
-    if kwargs["recipe_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
+    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
         with ensure_context(actor="test"):
             return run_unit_task.apply(kwargs=kwargs)
     return None
