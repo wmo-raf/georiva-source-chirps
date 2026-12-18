@@ -16,7 +16,8 @@
       "arguments": {
         "data": {"from_node": "total"},
         "slot": {"from_parameter": "slot"},
-        "method": {"from_parameter": "method"}
+        "method": {"from_parameter": "method"},
+        "min_wet": {"from_parameter": "min_wet"}
       },
       "result": true
     }

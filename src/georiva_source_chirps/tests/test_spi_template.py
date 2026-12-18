@@ -26,6 +26,8 @@ class TemplateTests(SpiTestCase):
             fit = template_catalogue.get(f"chirps:{resolution}-spi-3-fit")
             index = template_catalogue.get(f"chirps:{resolution}-spi-3")
             self.assertEqual((fit.run_mode, fit.variants, fit.arguments["lookback"]), ("fixed", {"slot": "items"}, 3))
+            # A place wet in fewer than ten calibration years has no distribution (wmo-raf/georiva#1015).
+            self.assertEqual(fit.arguments["min_wet"], 10)
             self.assertEqual((index.run_mode, index.arguments), ("per_arrival", {"lookback": 3}))
             self.assertEqual(index.requires, [fit.id])
             self.assertEqual(fit.display["slug"], spi_fit_slug(resolution, 3))
@@ -39,7 +41,8 @@ class TemplateTests(SpiTestCase):
             name="CHIRPS monthly SPI-3 fit",
             slug=spi_fit_slug("monthly", 3),
             inputs={"load": self.rain},
-            arguments={"range": CALIBRATION, "slot": [JUNE, JULY]},
+            # As few wet totals as xclim fits, the parity reference: ten calibration years here.
+            arguments={"range": CALIBRATION, "slot": [JUNE, JULY], "min_wet": 2},
         )
         products.start(fit)
         index = products.from_template(

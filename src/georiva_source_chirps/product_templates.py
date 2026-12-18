@@ -51,6 +51,8 @@ SPI_WORKFLOW = workflow_file(__file__, "workflows/spi.json")
 #: The resolutions SPI is offered at, and its time scale: how many periods a total is over.
 SPI_RESOLUTIONS = ("monthly", "dekadal")
 SPI_SCALE = 3
+#: The fewest wet totals of a calendar slot a place's distribution is fitted to (GeoRiva's ``spi_fit``).
+SPI_MIN_WET = 10
 #: How many dekads the rolling total adds up.
 ROLLING_DEKADS = 3
 #: The baseline as a fixed product's range: from its first year up to the year after its last.
@@ -164,7 +166,14 @@ def spi_fit_template(resolution: str) -> ProductTemplate:
                 match=_rainfall(resolution),
             )
         ],
-        arguments={"range": BASELINE_RANGE, "slot": slots.every(slot), "lookback": SPI_SCALE, "method": "ML"},
+        arguments={
+            "range": BASELINE_RANGE,
+            "slot": slots.every(slot),
+            "lookback": SPI_SCALE,
+            "method": "ML",
+            # A place wet in fewer calibration years than this has no distribution, and no SPI.
+            "min_wet": SPI_MIN_WET,
+        },
         run_mode="fixed",
         variants={"slot": "items"},
         display={"output_variable": "spi-fit", "slug": spi_fit_slug(resolution, SPI_SCALE)},
