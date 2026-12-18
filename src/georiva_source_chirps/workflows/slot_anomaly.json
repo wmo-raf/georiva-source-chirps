@@ -1,0 +1,24 @@
+{
+  "process_graph": {
+    "value": {
+      "process_id": "load_collection",
+      "description": "The rainfall of the period that arrived",
+      "arguments": {"id": "", "bands": [], "temporal_extent": {"from_parameter": "period"}}
+    },
+    "normal": {
+      "process_id": "load_collection",
+      "description": "The normal of each calendar slot, made by the CHIRPS normal product",
+      "arguments": {"id": "", "bands": []}
+    },
+    "anomaly": {
+      "process_id": "slot_anomaly",
+      "description": "The period's departure from the normal of its own calendar slot",
+      "arguments": {
+        "data": {"from_node": "value"},
+        "normal": {"from_node": "normal"},
+        "relative": {"from_parameter": "relative"}
+      },
+      "result": true
+    }
+  }
+}

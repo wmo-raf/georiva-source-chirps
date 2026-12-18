@@ -5,15 +5,29 @@ rainfall of each place for every month, dekad or pentad of the year over a
 baseline (the WMO standard normal, 1991–2020, by default). The slot is a variant:
 each slot is one Item of the normal's one collection, which says its slot and
 baseline in ``georiva:slot`` and ``georiva:baseline``. A place with fewer than
-``min_count`` years of data has no normal. The anomaly recipe reads it.
+``min_count`` years of data has no normal.
+
+**The anomaly**, one template per resolution, needing a normal product: each
+period, as it arrives, against the normal of its calendar slot, as an absolute
+anomaly (mm) and a relative one (no unit). ``relative`` is a variant making a
+collection per value. Accepting it offers the organisation's normal of that
+resolution, or makes one first.
 """
 
 from georiva.geoprocessing import slots
 from georiva.processing.workflows.templates import Match, ProductTemplate, TemplateInput, workflow_file
 
-from .constants import CHIRPS_BASELINE, DEFAULT_MIN_COUNT, RESOLUTIONS, climatology_slug, source_slug
+from .constants import (
+    CHIRPS_BASELINE,
+    DEFAULT_MIN_COUNT,
+    RESOLUTIONS,
+    anomaly_slug,
+    climatology_slug,
+    source_slug,
+)
 
 WORKFLOW = workflow_file(__file__, "workflows/slot_normal.json")
+ANOMALY_WORKFLOW = workflow_file(__file__, "workflows/slot_anomaly.json")
 #: The baseline as a fixed product's range: from its first year up to the year after its last.
 BASELINE_RANGE = [f"{CHIRPS_BASELINE[0]}-01-01T00:00:00Z", f"{CHIRPS_BASELINE[1] + 1}-01-01T00:00:00Z"]
 
@@ -35,7 +49,7 @@ def normal_template(resolution: str) -> ProductTemplate:
                 f"CHIRPS {resolution} rainfall",
                 help=f"The {resolution} rainfall to average over the baseline: CHIRPS {resolution.title()}.",
                 # Suggested for the collection a CHIRPS feed makes at this resolution (GeoRiva ADR 0066 §22).
-                match=Match(collections=(f"georiva_source_chirps/{source_slug(resolution)}",)),
+                match=_rainfall(resolution),
             )
         ],
         arguments={"range": BASELINE_RANGE, "slot": slots.every(slot), "min_count": DEFAULT_MIN_COUNT},
@@ -45,4 +59,44 @@ def normal_template(resolution: str) -> ProductTemplate:
     )
 
 
-TEMPLATES = [normal_template(resolution) for resolution in RESOLUTIONS]
+def _rainfall(resolution: str) -> Match:
+    """The collection a CHIRPS feed makes at ``resolution`` (GeoRiva ADR 0066 §22)."""
+    return Match(collections=(f"georiva_source_chirps/{source_slug(resolution)}",))
+
+
+def anomaly_template(resolution: str) -> ProductTemplate:
+    """Each arriving period of CHIRPS ``resolution`` rainfall against the normal of its slot."""
+    slot = slots.of_time_resolution(resolution)
+    return ProductTemplate(
+        id=f"chirps:{resolution}-anomaly",
+        name=f"CHIRPS {resolution} anomaly",
+        summary=(
+            f"How much wetter or drier each new {slot} is than usual for that {slot} of the year, in mm "
+            "and as a share of the normal: what a season's progress is read from."
+        ),
+        workflow=ANOMALY_WORKFLOW,
+        inputs=[
+            TemplateInput(
+                "value",
+                f"CHIRPS {resolution} rainfall",
+                help=f"The {resolution} rainfall whose every new period is compared: CHIRPS {resolution.title()}.",
+                match=_rainfall(resolution),
+            ),
+            TemplateInput(
+                "normal",
+                f"CHIRPS {resolution} normal",
+                help=f"The normal each period is compared with, per {slot} of the year.",
+                made_by=f"chirps:{resolution}-normal",
+            ),
+        ],
+        arguments={"relative": [False, True]},
+        run_mode="per_arrival",
+        variants={"relative": "collections"},
+        display={"output_variable": "precip", "slug": anomaly_slug(resolution)},
+    )
+
+
+TEMPLATES = [
+    *(normal_template(resolution) for resolution in RESOLUTIONS),
+    *(anomaly_template(resolution) for resolution in RESOLUTIONS),
+]

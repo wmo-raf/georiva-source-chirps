@@ -1,8 +1,8 @@
 """Shared CHIRPS derivation constants.
 
 ``CHIRPS_BASELINE`` is the baseline the normal templates suggest — the WMO
-standard normal — and ``climatology_slug`` the address name they suggest for the
-normal's collection, which the anomaly recipe reads by default.
+standard normal — and ``climatology_slug`` / ``anomaly_slug`` the address names
+the templates suggest for the normal's and the anomaly's collections.
 """
 from __future__ import annotations
 
@@ -28,33 +28,9 @@ def resolution_from_slug(slug: str) -> str:
     return res
 
 
-def resolution_of(source_collection_id, source_slug: str) -> str:
-    """The CHIRPS resolution for the raw collection, by *identity* (ADR-0010 §5):
-    read from the pinned source Collection's ``time_resolution`` when a
-    ``collection_id`` is available — no slug-parsing — falling back to parsing the
-    declared slug for a legacy/CLI selector that carries no id."""
-    if source_collection_id is not None:
-        from georiva.core.models import Collection
-
-        resolution = (
-            Collection.objects
-            .filter(id=source_collection_id)
-            .values_list("time_resolution", flat=True)
-            .first()
-        )
-        if resolution:
-            return resolution
-    return resolution_from_slug(source_slug)
-
-
 # ---------------------------------------------------------------------------
-# Collection-slug scheme — the single source of truth for every CHIRPS slug.
-#
-# get_derived_products() builds its InputRef/OutputRef declarations from these,
-# and (because the invocation layer injects the declaration into the selector,
-# ADR-0008 / georiva#161) the recipes read their collection slugs back from that
-# declaration rather than reconstructing them — so the declaration and the
-# recipes can never disagree.
+# Collection-slug scheme — the single source of truth for every CHIRPS slug:
+# the feed's collections, and the address names the templates suggest.
 # ---------------------------------------------------------------------------
 
 def source_slug(resolution: str) -> str:
@@ -64,17 +40,11 @@ def source_slug(resolution: str) -> str:
 
 def climatology_slug(resolution: str) -> str:
     """The address name of the per-slot normal's collection, e.g.
-    ``chirps-monthly-climatology``: what the normal template suggests, and the
-    anomaly recipe reads unless told another."""
+    ``chirps-monthly-climatology``: what the normal template suggests."""
     return f"chirps-{resolution}-climatology"
 
 
 def anomaly_slug(resolution: str) -> str:
-    """The absolute-anomaly collection slug, e.g. ``chirps-monthly-anomaly``."""
+    """The address name the anomaly template suggests, e.g. ``chirps-monthly-anomaly``. Its relative
+    anomaly is the collection beside it, ``chirps-monthly-anomaly-relative``."""
     return f"chirps-{resolution}-anomaly"
-
-
-def relative_anomaly_slug(resolution: str) -> str:
-    """The relative-anomaly collection slug, e.g.
-    ``chirps-monthly-relative-anomaly``."""
-    return f"chirps-{resolution}-relative-anomaly"

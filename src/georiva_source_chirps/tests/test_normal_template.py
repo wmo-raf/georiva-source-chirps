@@ -3,7 +3,7 @@
 A data manager accepts the 'CHIRPS dekadal normal' template from the admin and
 gets a normal per dekad over 1991–2020: one Item per dekad, saying its slot and
 baseline, that matches what the old climatology recipe made. The anomaly reads it
-by slot.
+by slot (test_anomaly_template.py).
 """
 
 from datetime import UTC, datetime
@@ -26,8 +26,6 @@ from georiva.processing.tests.workflow_data import (
     PublishedDekadalRainfall,
 )
 from georiva.processing.workflows.templates import template_catalogue
-
-from georiva_source_chirps.recipes.anomaly import ChirpsAnomalyRecipe
 
 DEKADAL = "chirps:dekadal-normal"
 
@@ -117,34 +115,3 @@ class AdminTests(NormalTemplateTestCase):
         self.assertEqual((product.state, product.template), (DerivedProduct.State.LIVE, DEKADAL))
         self.assertEqual(product.output_collection.catalog, self.chirps)
         np.testing.assert_allclose(self.normal(product, DEKAD_17)[1], self.expected(), rtol=1e-5, equal_nan=True)
-
-
-class AnomalyReadsTheNormalTests(NormalTemplateTestCase):
-    def test_the_anomaly_finds_the_templates_normal_by_the_slices_dekad(self):
-        product = products.from_template(
-            template_catalogue.get(DEKADAL),
-            organisation=self.organisation,
-            name="CHIRPS dekadal normal",
-            slug="chirps-dekadal-climatology",
-            inputs={"load": self.precip},
-            arguments={"slot": [DEKAD_16, DEKAD_17]},
-        )
-        products.publish(product)
-        products.run(product, dispatch=False)
-        product.refresh_from_db()
-        arrival = self.rain_items[datetime(2021, 6, 11, tzinfo=UTC)]
-        selector = {
-            "normal": "chirps-dekadal-climatology",
-            "inputs": [{"role": "value", "collection": "chirps-dekadal", "collection_id": self.rainfall.pk}],
-            "outputs": [
-                {"role": "anomaly", "collection": "chirps-dekadal-anomaly"},
-                {"role": "relative-anomaly", "collection": "chirps-dekadal-relative-anomaly"},
-            ],
-            "published_item_id": arrival.pk,
-            "collection_id": self.rainfall.pk,
-        }
-
-        unit, _ = ChirpsAnomalyRecipe().candidate_units(selector)
-        resolved = ChirpsAnomalyRecipe().resolve_inputs(unit)
-
-        self.assertEqual([i.pk for i in resolved["baseline"].items], [self.normal(product, DEKAD_17)[0].pk])
