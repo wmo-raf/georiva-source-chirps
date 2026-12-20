@@ -89,6 +89,9 @@ class CHIRPSDataSource(BaseDataSource):
     
     type = "chirps"
     label = "CHIRPS v2.0"
+
+    # data.chc.ucsb.edu answers a burst of downloads with 429s: ask about once a second.
+    request_interval = 1.0
     
     BASE_URL = "https://data.chc.ucsb.edu/products/CHIRPS/v2.0"
     
@@ -295,7 +298,7 @@ class CHIRPSDataSource(BaseDataSource):
         default_start_date = self.default_start_date
         
         if default_start_date:
-            return datetime.combine(default_start_date, datetime.min.time())
+            return datetime.combine(default_start_date, datetime.min.time(), tzinfo=timezone.utc)
         
         # 2 months before today
         now = datetime.now(timezone.utc)
@@ -303,6 +306,47 @@ class CHIRPSDataSource(BaseDataSource):
         
         return default_start_date
     
+    # -------------------------------------------------------------------------
+    # Planning from what is held
+    # -------------------------------------------------------------------------
+
+    _NEXT_PERIOD = {
+        "monthly": _next_month_start,
+        "pentadal": _next_pentad_start,
+        "dekadal": _next_dekad_start,
+    }
+
+    def held_period_starts(self, collection, since: datetime) -> set[datetime]:
+        """The periods from `since` on that `collection` already holds an Item for."""
+        times = collection.items.filter(time__gte=since).values_list("time", flat=True)
+        return {_as_utc(t) for t in times}
+
+    def generate_requests_for_collection(self, collection, **kwargs) -> Iterator[FileRequest]:
+        """Every period from the link's start date that is over and not yet held.
+
+        Planned from what the collection holds rather than from its latest Item, so
+        a gap left by an earlier run is filled, and moving the start date earlier
+        or later takes effect. Files already fetched but not yet ingested are
+        skipped by the loader, which finds them in the sources bucket.
+        """
+        start = _as_utc(self.get_default_start_date(collection=collection))
+        end = _as_utc(self.get_default_end_date(collection=collection))
+        held = self.held_period_starts(collection, start)
+        next_period = self._NEXT_PERIOD.get(self.enabled_period)
+        requests = self.generate_requests(
+            start_time=start,
+            end_time=end,
+            variables=collection.source_variables_list(),
+            collection=collection,
+            **kwargs,
+        )
+        for request in requests:
+            if request.valid_time in held:
+                continue
+            if next_period and next_period(request.valid_time) > end:
+                continue  # the period is not over yet: there is nothing to fetch
+            yield request
+
     # -------------------------------------------------------------------------
     # Request generation (core)
     # -------------------------------------------------------------------------
@@ -326,7 +370,8 @@ class CHIRPSDataSource(BaseDataSource):
                 ident = f"chirps-monthly-{dt.year}{dt.month:02d}"
                 
                 # Timestamp embedded for GeoTIFFFormatPlugin.get_timestamps()
-                filename = f"chirps_monthly_precip_{ts}.tif.gz"
+                # Named as it is stored (gunzipped), so the loader finds a file it already holds.
+                filename = f"chirps_monthly_precip_{ts}.tif"
                 
                 yield FileRequest(
                     identifier=ident,
@@ -352,7 +397,8 @@ class CHIRPSDataSource(BaseDataSource):
                 ts = self._ts_for_filename(dt)
                 ident = f"chirps-pentadal-{dt.year}{dt.month:02d}p{p}"
                 
-                filename = f"chirps_pentadal_precip_{ts}.tif.gz"
+                # Named as it is stored (gunzipped), so the loader finds a file it already holds.
+                filename = f"chirps_pentadal_precip_{ts}.tif"
                 
                 yield FileRequest(
                     identifier=ident,
@@ -379,7 +425,8 @@ class CHIRPSDataSource(BaseDataSource):
                 ts = self._ts_for_filename(dt)
                 ident = f"chirps-dekadal-{dt.year}{dt.month:02d}d{d}"
                 
-                filename = f"chirps_dekadal_precip_{ts}.tif.gz"
+                # Named as it is stored (gunzipped), so the loader finds a file it already holds.
+                filename = f"chirps_dekadal_precip_{ts}.tif"
                 
                 yield FileRequest(
                     identifier=ident,
@@ -407,7 +454,8 @@ class CHIRPSDataSource(BaseDataSource):
         if request.expected_format != "tif.gz":
             return local_path, None
         
-        out_path = local_path.with_suffix("")
+        # The download keeps the stored name (.tif) while still gzipped; gunzip beside it.
+        out_path = local_path.with_name(f"gunzipped-{local_path.name}")
         
         # Decompress
         with gzip.open(local_path, "rb") as f_in:
@@ -427,5 +475,6 @@ class CHIRPSDataSource(BaseDataSource):
         
         except Exception as e:
             raise RuntimeError(f"Decompressed file is not a valid GeoTIFF: {e}")
-        new_filename = request.filename[:-3]
+        # A request planned before the stored name was used carries ".tif.gz".
+        new_filename = request.filename[:-3] if request.filename.endswith(".gz") else None
         return out_path, new_filename
