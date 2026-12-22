@@ -7,7 +7,6 @@ by slot (test_anomaly_template.py).
 """
 
 from datetime import UTC, datetime
-from unittest import mock
 
 import numpy as np
 from bs4 import BeautifulSoup
@@ -19,24 +18,16 @@ from georiva.core.models import Asset, Item
 from georiva.organisations.testing import dial_org
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
-from georiva.processing.tests.workflow_data import (
+from georiva.processing.testing import (
     CHIRPS_REFERENCE,
     DEKAD_16,
     DEKAD_17,
     PublishedDekadalRainfall,
+    run_units_inline,
 )
 from georiva.processing.workflows.templates import template_catalogue
 
 DEKADAL = "chirps:dekadal-normal"
-
-
-def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued; another engine type's is not run."""
-    from georiva.processing.tasks import run_unit_task
-
-    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
-        return run_unit_task.apply(kwargs=kwargs)
-    return None
 
 
 class NormalTemplateTestCase(PublishedDekadalRainfall):
@@ -90,9 +81,7 @@ class AdminTests(NormalTemplateTestCase):
         dial_org(self.client, "kenya")
         admin = get_user_model().objects.create_superuser("admin", "admin@test.com", "pw")
         self.client.force_login(admin)
-        dispatching = mock.patch("georiva.processing.tasks.run_unit_task.delay", side_effect=_run_inline)
-        dispatching.start()
-        self.addCleanup(dispatching.stop)
+        run_units_inline(self)
 
     def wizard(self, step, data=None):
         url = reverse("products_wizard", args=[step])

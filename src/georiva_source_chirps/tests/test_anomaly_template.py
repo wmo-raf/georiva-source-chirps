@@ -6,25 +6,22 @@ without a unit: two collections. The outputs match what the old anomaly recipe m
 (the reference arrays saved in the spike, wmo-raf/georiva#1018).
 """
 
-from unittest import mock
-
 import numpy as np
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 
 from georiva.core import values
 from georiva.core.models import Asset, Collection, Item
-from georiva.events.context import ensure_context
 from georiva.organisations.testing import dial_org
 from georiva.processing import products
-from georiva.processing.models import DerivedProduct
-from georiva.processing.tests.workflow_data import (
+from georiva.processing.testing import (
     ARRIVING,
     CHIRPS_REFERENCE,
     DEKAD_16,
     DEKAD_17,
     PublishedDekadalRainfall,
     arrive,
+    run_units_inline,
 )
 from georiva.processing.workflows.templates import template_catalogue
 
@@ -32,16 +29,6 @@ from georiva_source_chirps.constants import anomaly_slug, climatology_slug, sour
 
 NORMAL = "chirps:dekadal-normal"
 ANOMALY = "chirps:dekadal-anomaly"
-
-
-def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued."""
-    from georiva.processing.tasks import run_unit_task
-
-    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
-        with ensure_context(actor="test"):
-            return run_unit_task.apply(kwargs=kwargs)
-    return None
 
 
 class TemplateTests(PublishedDekadalRainfall):
@@ -63,9 +50,7 @@ class ArrivalTests(PublishedDekadalRainfall):
 
     def setUp(self):
         super().setUp()
-        dispatching = mock.patch("georiva.processing.tasks.run_unit_task.delay", side_effect=_run_inline)
-        dispatching.start()
-        self.addCleanup(dispatching.stop)
+        run_units_inline(self)
         normal = products.from_template(
             template_catalogue.get(NORMAL),
             organisation=self.organisation,
