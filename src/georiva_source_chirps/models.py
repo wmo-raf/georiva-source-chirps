@@ -45,7 +45,8 @@ COLLECTIONS = {
     "chirps-dekadal": {
         "name": "CHIRPS Dekadal",
         "time_resolution": "dekadal",
-        "default_interval_minutes": 14400,
+        # Daily, as monthly: CHC publishes a month's dekads and pentads with the month.
+        "default_interval_minutes": 1440,
         "variables": [
             {
                 "key": "precip",
@@ -64,7 +65,8 @@ COLLECTIONS = {
     "chirps-pentadal": {
         "name": "CHIRPS Pentadal",
         "time_resolution": "pentadal",
-        "default_interval_minutes": 7200,
+        # Daily, as monthly: CHC publishes a month's dekads and pentads with the month.
+        "default_interval_minutes": 1440,
         "variables": [
             {
                 "key": "precip",
