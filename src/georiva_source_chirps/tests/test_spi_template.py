@@ -11,7 +11,14 @@ import numpy as np
 from georiva.core import values
 from georiva.core.models import Asset, Item
 from georiva.processing import products
-from georiva.processing.tests.test_spi_products import CALIBRATION, JULY, JUNE, SpiTestCase, xclim_spi
+from georiva.processing.testing import (
+    CALIBRATION,
+    JULY,
+    JUNE,
+    PublishedLongMonthlyRainfall,
+    run_units_inline,
+    xclim_spi,
+)
 from georiva.processing.workflows.templates import template_catalogue
 
 from georiva_source_chirps.constants import spi_fit_slug, spi_slug
@@ -20,7 +27,11 @@ FIT = "chirps:monthly-spi-3-fit"
 SPI = "chirps:monthly-spi-3"
 
 
-class TemplateTests(SpiTestCase):
+class TemplateTests(PublishedLongMonthlyRainfall):
+    def setUp(self):
+        super().setUp()
+        run_units_inline(self)
+
     def test_a_fit_and_an_index_for_monthly_and_dekadal_rainfall_the_index_needing_the_fit(self):
         for resolution in ("monthly", "dekadal"):
             fit = template_catalogue.get(f"chirps:{resolution}-spi-3-fit")

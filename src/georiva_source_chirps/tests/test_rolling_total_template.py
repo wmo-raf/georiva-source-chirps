@@ -6,16 +6,13 @@ are there; a dekad corrected later makes the totals it is in again.
 """
 
 from datetime import UTC, datetime
-from unittest import mock
 
 import numpy as np
 
 from georiva.core import values
 from georiva.core.models import Asset, Item
-from georiva.events.context import ensure_context
 from georiva.processing import products
-from georiva.processing.models import DerivedProduct
-from georiva.processing.tests.workflow_data import PublishedDekadalRainfall, arrive
+from georiva.processing.testing import PublishedDekadalRainfall, arrive, run_units_inline
 from georiva.processing.workflows.templates import template_catalogue
 
 from georiva_source_chirps.constants import rolling_total_slug
@@ -23,16 +20,6 @@ from georiva_source_chirps.constants import rolling_total_slug
 TOTAL = "chirps:3-dekad-total"
 #: 21–31 May, 1–10 and 11–20 June 2022.
 DEKADS = [datetime(2022, 5, 21, tzinfo=UTC), datetime(2022, 6, 1, tzinfo=UTC), datetime(2022, 6, 11, tzinfo=UTC)]
-
-
-def _run_inline(**kwargs):
-    """A product's unit task, run where it is queued."""
-    from georiva.processing.tasks import run_unit_task
-
-    if kwargs["engine_type"].startswith(DerivedProduct.ORIGIN_PREFIX):
-        with ensure_context(actor="test"):
-            return run_unit_task.apply(kwargs=kwargs)
-    return None
 
 
 class TemplateTests(PublishedDekadalRainfall):
@@ -47,9 +34,7 @@ class ArrivalTests(PublishedDekadalRainfall):
 
     def setUp(self):
         super().setUp()
-        dispatching = mock.patch("georiva.processing.tasks.run_unit_task.delay", side_effect=_run_inline)
-        dispatching.start()
-        self.addCleanup(dispatching.stop)
+        run_units_inline(self)
         self.total = products.from_template(
             template_catalogue.get(TOTAL),
             organisation=self.organisation,
