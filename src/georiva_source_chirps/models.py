@@ -1,5 +1,6 @@
 from datetime import date
 
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django_extensions.db.models import TimeStampedModel
 from wagtail.admin.panels import FieldPanel
@@ -125,11 +126,17 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
         default=20,
         help_text="HTTP HEAD timeout (seconds) used for URL existence checks.",
     )
+    release_lag_days = models.PositiveSmallIntegerField(
+        default=25,
+        validators=[MinValueValidator(1), MaxValueValidator(120)],
+        help_text="Days after a month ends by which CHC publishes its final data. Until then a missing "
+        "file is waited for (not published yet); after it, the file failing to arrive is a failure.",
+    )
     
     panels = [
         *DataFeed.base_panels,
         MultiFieldPanel(
-            [FieldPanel("head_timeout")],
+            [FieldPanel("release_lag_days"), FieldPanel("head_timeout")],
             heading="Advanced",
         ),
     ]
@@ -183,4 +190,4 @@ class CHIRPSDataFeed(DataFeed, TimeStampedModel):
         return CHIRPSDataSource
     
     def get_loader_config(self):
-        return {"head_timeout": self.head_timeout}
+        return {"head_timeout": self.head_timeout, "release_lag_days": self.release_lag_days}

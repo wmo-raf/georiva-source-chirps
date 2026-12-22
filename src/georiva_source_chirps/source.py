@@ -3,19 +3,23 @@ from __future__ import annotations
 import gzip
 import shutil
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Optional, Tuple
 
 import rasterio
 import requests
 
-from georiva.sources.fetch import FileRequest, HTTPFetchStrategy
+from georiva.sources.fetch import FetchResult, FileRequest, HTTPFetchStrategy, NotPublished
 from georiva.sources.source import BaseDataSource, DataSourceType
 
 from georiva.geoprocessing import slots
 
 CHIRPS_NODATA = -9999.0
+
+# CHC publishes a month's final data, monthly, pentadal and dekadal alike, about
+# this many days after the month ends: November's is due by 25 December.
+DEFAULT_RELEASE_LAG_DAYS = 25
 
 
 # -----------------------------------------------------------------------------
@@ -128,6 +132,7 @@ class CHIRPSDataSource(BaseDataSource):
         self.default_start_date = config.get("default_start_date")
         
         self.head_timeout = int(config.get("head_timeout", 20))
+        self.release_lag_days = int(config.get("release_lag_days") or DEFAULT_RELEASE_LAG_DAYS)
         self._http = requests.Session()
     
     @property
@@ -306,6 +311,29 @@ class CHIRPSDataSource(BaseDataSource):
         
         return default_start_date
     
+    # -------------------------------------------------------------------------
+    # Not published yet (GeoRiva ADR 0070)
+    # -------------------------------------------------------------------------
+
+    def release_date(self, valid_time: datetime) -> date:
+        """When CHC is due to have published the period starting at `valid_time`:
+        `release_lag_days` after the end of its month, whatever the period."""
+        month_end = _next_month_start(valid_time).date() - timedelta(days=1)
+        return month_end + timedelta(days=self.release_lag_days)
+
+    def today(self) -> date:
+        """Today, in UTC. A seam for tests."""
+        return datetime.now(timezone.utc).date()
+
+    def not_published(self, request: FileRequest, fetch_result: FetchResult) -> NotPublished | None:
+        """A file CHC has not published yet, while it is not yet due: up to and
+        including its release date. After that, a 404 is a failure: CHC is late,
+        or its files have moved."""
+        if request.valid_time is None:
+            return None
+        due = self.release_date(request.valid_time)
+        return NotPublished(due_by=due) if self.today() <= due else None
+
     # -------------------------------------------------------------------------
     # Planning from what is held
     # -------------------------------------------------------------------------
