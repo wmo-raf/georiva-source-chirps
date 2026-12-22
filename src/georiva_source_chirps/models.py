@@ -24,7 +24,9 @@ COLLECTIONS = {
     "chirps-monthly": {
         "name": "CHIRPS Monthly",
         "time_resolution": "monthly",
-        "default_interval_minutes": 43200,
+        # Daily, not monthly: a month is waited for (not published yet) until CHC
+        # publishes it, and a daily run fetches it within a day of release.
+        "default_interval_minutes": 1440,
         "variables": [
             {
                 "key": "precip",
